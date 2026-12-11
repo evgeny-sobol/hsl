@@ -9,6 +9,17 @@ from modules.paradox_text import (
 )
 
 
+def _line_indent(text, pos):
+    """Leading whitespace of the line that holds `pos`, used as the indent of an
+    expanded block. Text that precedes the block on its line (for example
+    `cost = 75 ai_will_do = { ... }`) is not part of that indent."""
+    line_start = text.rfind('\n', 0, pos) + 1
+    end = line_start
+    while end < pos and text[end] in ' \t':
+        end += 1
+    return text[line_start:end]
+
+
 def _reflow_single_line_body(inner, base_indent):
     toks = _SL_TOKEN.findall(inner)
     if not toks:
@@ -39,14 +50,22 @@ def _reflow_single_line_body(inner, base_indent):
     return '\n'.join(lines)
 
 
+def _single_line_rep(name, block_text, indent):
+    """Multi-line form of `name = { block_text }`, the name sitting at `indent`."""
+    body = _reflow_single_line_body(block_text.strip(), indent)
+    if body is None:
+        return f"{name} = {{\n{indent}}}"
+    return f"{name} = {{\n{body}\n{indent}}}"
+
+
 def expand_single_line_blocks_multi(text, names):
     """Expand every single-line `name = { ... }` block for ALL given names in
     ONE pass. A compiled regex locates `name = {` candidates; comment/string
     false positives are filtered per match.
 
-    Nested same-line blocks (`outer = { name = { ... } }`) are left alone:
-    expanding them would steal the parent's `{` into the indent and unbalance
-    braces. Includes never inject into those targets anyway.
+    Nested same-line blocks (`outer = { name = { ... } }`) are left alone here:
+    the enclosing block's expansion covers them, and a target that is still
+    single-line is expanded by expand_injection_targets in includes.py.
     """
     names = [n for n in names if n]
     if not names:
@@ -63,10 +82,9 @@ def expand_single_line_blocks_multi(text, names):
         # Skip a match that sits inside a comment or a string on its line.
         if _in_comment_or_string(text, line_start, start):
             continue
-        # Nested on the same line (`POR = { country_event = { id = x } }`):
-        # expanding would treat `POR = { ` as indent and unbalance braces.
-        # Includes never inject into those; find_injection_point already
-        # rejects single-line targets. Leave them as-is.
+        # Nested on the same line (`POR = { country_event = { id = x } }`): an
+        # enclosing block that is expanded covers it, so leave it as-is here.
+        # expand_injection_targets handles it when an include injects into it.
         if '{' in text[line_start:start]:
             continue
         open_pos = m.end()                      # index just after '{'
@@ -77,17 +95,48 @@ def expand_single_line_blocks_multi(text, names):
         block_text = text[open_pos:close_pos]
         if '\n' in block_text:                  # multi-line already; leave as-is
             continue
-        name = m.group(1)
-        base_indent = text[line_start:start]
-        body = _reflow_single_line_body(block_text.strip(), base_indent)
         out.append(text[pos:start])
-        if body is not None:
-            out.append(f"{name} = {{\n{body}\n{base_indent}}}")
-        else:
-            out.append(f"{name} = {{\n{base_indent}}}")
+        out.append(_single_line_rep(m.group(1), block_text, _line_indent(text, start)))
         pos = close_pos + 1
     out.append(text[pos:])
     return "".join(out)
+
+
+def closing_brace_alone(text, close_pos):
+    """True when the '}' at close_pos is the first character on its line."""
+    return text[text.rfind('\n', 0, close_pos) + 1:close_pos].strip() == ''
+
+
+def block_name_start(text, open_pos, name):
+    """Index of `name` in the `name = {` whose '{' is at open_pos - 1."""
+    i = open_pos - 2
+    while i >= 0 and text[i] in ' \t\r\n':
+        i -= 1
+    if i < 0 or text[i] != '=':
+        raise ValueError(f"Internal error: no '=' in front of block '{name}'")
+    i -= 1
+    while i >= 0 and text[i] in ' \t\r\n':
+        i -= 1
+    start = i - len(name) + 1
+    if start < 0 or text[start:i + 1] != name:
+        raise ValueError(f"Internal error: block name '{name}' not found")
+    return start
+
+
+def block_edit(text, name_start, open_pos, close_pos, name):
+    """Edit (start, end, replacement) that makes the block `name = { ... }` ready
+    for injection: a single-line block is reflowed (nested blocks included), a
+    multi-line block whose '}' shares its line with text gets that '}' moved
+    onto its own line. Returns None when the block is already ready."""
+    block_text = text[open_pos:close_pos]
+    indent = _line_indent(text, name_start)
+    if '\n' not in block_text:
+        return (name_start, close_pos + 1,
+                _single_line_rep(name, block_text, indent))
+    if closing_brace_alone(text, close_pos):
+        return None
+    cut = open_pos + len(block_text.rstrip(' \t\r'))
+    return (cut, close_pos + 1, f"\n{indent}}}")
 
 
 def _count_top_level_stmts(inner):
@@ -133,8 +182,7 @@ def _normalize_flat_aborts(text):
             continue
         inner = text[ao:ac]
         astart = text.rfind("abort", o, ao)
-        line_start = text.rfind("\n", 0, astart) + 1
-        base = text[line_start:astart]
+        base = _line_indent(text, astart)
         inner_lines = inner.strip("\n").split("\n")
         if _count_top_level_stmts(inner) >= 2:
             wrapped = "\n".join(

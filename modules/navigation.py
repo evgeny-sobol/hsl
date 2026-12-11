@@ -168,11 +168,13 @@ def find_injection_point(text, path, index=None):
     prefix = text[line_start:close_pos]
 
     if prefix.strip() != '':
-        # The closing '}' is not alone on its line (single-line block like
-        # `foo = { a = b }`). Structural injection would corrupt it.
+        # Every block an .include navigates into is expanded before indexing
+        # (see expand_single_line_blocks_multi), so its closing '}' is alone on
+        # its line. Reaching this means that pass missed the block: a compiler
+        # bug, not something the mod author has to fix in the source.
         raise ValueError(
-            f"Target block '{path[-1][0]}' is written on a single line; "
-            f"cannot inject into it. Reformat the block across multiple lines.")
+            f"Internal error: block '{path[-1][0]}' was not expanded before "
+            f"injection (its closing brace shares a line with other text).")
 
     brace_indent = prefix            # the whitespace before '}'
     content_indent = brace_indent + '\t'
