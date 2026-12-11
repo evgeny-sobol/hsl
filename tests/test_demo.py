@@ -34,7 +34,7 @@ def test_demo_matches_golden_output():
 
 if __name__ == "__main__":
     if "--update" in sys.argv:
-        (ROOT / "demo.txt").write_text(compile_demo(), encoding="utf-8")
+        (ROOT / "demo.txt").write_text(compile_demo(), encoding="utf-8", newline="\n")
         print("updated: demo.txt")
     else:
         test_demo_matches_golden_output()

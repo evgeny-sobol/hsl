@@ -1,42 +1,36 @@
+from modules.ast_nodes import assign_node, block_node, block_items, block_scope
+
+
 class ControlFlowMixin:
+    def _limited_block(self, key, condition, block_ast):
+        """`key = { limit = { condition } body }`: the shape of if / else_if.
+        A top-level AND is spread into the limit (its triggers are AND-ed)."""
+        limit = assign_node("limit", block_node(self.unwrap_top_and(condition)))
+        return assign_node(key, block_node([limit] + block_items(block_ast),
+                                           block_scope(block_ast)))
+
     def if_statement(self, items):
-        condition = items[0]
-        block_ast = items[-1] # Block is always the last element
+        # items: [condition, block]; the block is always last.
+        return self._limited_block("if", items[0], items[-1])
 
-        # Automatically build the vanilla limit = { ... } block for HoI4
-        limit_block = ("ASSIGN", "limit", "=", ("BLOCK", self.unwrap_top_and(condition)))
+    def elif_statement(self, items):
+        # HoI4 spells elif as else_if.
+        return self._limited_block("else_if", items[0], items[-1])
 
-        # Extract commands from the original block
-        original_commands = block_ast[1]
-        scope_var = block_ast[2] if len(block_ast) > 2 else None
+    def else_statement(self, items):
+        # An else needs no limit: its block is the body as written.
+        return assign_node("else", items[-1])
 
-        # Concatenate: limit block first, then the actual commands
-        new_block_items = [limit_block] + original_commands
-
-        return ("ASSIGN", "if", "=", ("BLOCK", new_block_items, scope_var))
-
-    # `while cond:` -> while_loop_effect. Same shape as if_statement (the
-    # condition becomes a limit block, the body follows it), plus `break`
-    # support like the for-loops.
+    # `while cond:` -> while_loop_effect: the condition becomes the limit, the
+    # body follows it, and `break` works as in the for-loops.
     def while_statement(self, items):
-        condition = items[0]
-        block_ast = items[-1]
-
-        limit_block = ("ASSIGN", "limit", "=", ("BLOCK", self.unwrap_top_and(condition)))
-        body_items, break_flag = self._resolve_breaks(list(block_ast[1]))
-        scope_var = block_ast[2] if len(block_ast) > 2 else None
-
-        new_block_items = [limit_block]
-        if break_flag is not None:
-            new_block_items.append(("ASSIGN", "break", "=", break_flag))
-        new_block_items += body_items
-
-        return ("ASSIGN", "while_loop_effect", "=", ("BLOCK", new_block_items, scope_var))
+        limit = assign_node("limit", block_node(self.unwrap_top_and(items[0])))
+        return self._loop("while_loop_effect", [limit], items[-1])
 
     # --- match / case ---------------------------------------------------
     # `match subj:` + `case a | b:` arms -> if / else_if / else chain.
-    # Sugar only: each arm compares subj against its patterns and emits the same
-    # check_variable / OR blocks the hand-written equivalent would.
+    # Sugar only: each arm compares subj against its patterns with the same
+    # trigger `subj == pattern` produces, OR-ing several patterns.
     def case_patterns(self, items):
         # Drop the '|' separator tokens; keep the pattern values in order.
         return ("CASE_PATTERNS", [x for x in items if str(x) != "|"])
@@ -45,15 +39,6 @@ class ControlFlowMixin:
         patterns = items[0][1]
         body = [x for x in items[1:] if x is not None]
         return ("CASE_CLAUSE", patterns, body)
-
-    def _match_test(self, subject, pattern):
-        # Mirrors var_check's '==' handling so match emits identical triggers.
-        # A country tag on the right is a plain Clausewitz trigger, not a
-        # check_variable.
-        if isinstance(pattern, tuple) and pattern and pattern[0] == "COUNTRY_TAG":
-            return ("ASSIGN", subject, "=", pattern[1])
-        return ("ASSIGN", "check_variable", "=",
-                ("BLOCK", [("ASSIGN", subject, "=", pattern)]))
 
     @staticmethod
     def _is_default_case(patterns):
@@ -71,35 +56,17 @@ class ControlFlowMixin:
                 # `case _:` -> else. Without a preceding test there is nothing to
                 # fall through from, so emit the body bare instead of a stray else.
                 if emitted_test:
-                    out.append(("ASSIGN", "else", "=", ("BLOCK", body, None)))
+                    out.append(assign_node("else", block_node(body)))
                 else:
                     out.extend(body)
                 continue
 
-            tests = [self._match_test(subject, p) for p in patterns]
-            cond = tests[0] if len(tests) == 1 else ("ASSIGN", "OR", "=", ("BLOCK", tests))
-            limit_block = ("ASSIGN", "limit", "=", ("BLOCK", [cond]))
+            tests = [self.var_check([subject, "==", p]) for p in patterns]
+            cond = tests[0] if len(tests) == 1 else assign_node("OR", block_node(tests))
+            limit = assign_node("limit", block_node([cond]))
 
             key = "else_if" if emitted_test else "if"
-            out.append(("ASSIGN", key, "=", ("BLOCK", [limit_block] + body, None)))
+            out.append(assign_node(key, block_node([limit] + body)))
             emitted_test = True
 
         return out
-
-    def elif_statement(self, items):
-        condition = items[0]
-        block_ast = items[-1]
-
-        limit_block = ("ASSIGN", "limit", "=", ("BLOCK", self.unwrap_top_and(condition)))
-        original_commands = block_ast[1]
-        scope_var = block_ast[2] if len(block_ast) > 2 else None
-
-        new_block_items = [limit_block] + original_commands
-
-        # HoI4 uses "else_if" as the keyword
-        return ("ASSIGN", "else_if", "=", ("BLOCK", new_block_items, scope_var))
-
-    def else_statement(self, items):
-        block_ast = items[-1]
-        # The else block does not need a limit - return the block as-is
-        return ("ASSIGN", "else", "=", block_ast)

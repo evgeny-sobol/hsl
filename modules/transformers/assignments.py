@@ -1,12 +1,16 @@
+from modules.ast_nodes import assign_node, unwrap_tag
+
+# Operator -> the persistent engine command; _variable_effect switches to the
+# temp variant for a temp variable.
 _MATH_ASSIGN_CMDS = {
-    "+=": ("add_to_temp_variable",        "add_to_variable"),
-    "-=": ("subtract_from_temp_variable", "subtract_from_variable"),
-    "*=": ("multiply_temp_variable",      "multiply_variable"),
-    "/=": ("divide_temp_variable",        "divide_variable"),
+    "+=": "add_to_variable",
+    "-=": "subtract_from_variable",
+    "*=": "multiply_variable",
+    "/=": "divide_variable",
 }
 _INC_DEC_CMDS = {
-    "++": _MATH_ASSIGN_CMDS["+="],
-    "--": _MATH_ASSIGN_CMDS["-="],
+    "++": "add_to_variable",
+    "--": "subtract_from_variable",
 }
 
 
@@ -22,7 +26,7 @@ def _leaf_names(v):
 class AssignmentsMixin:
     def assignment(self, items):
         left, op, right = items
-        return ("ASSIGN", left, str(op), right)
+        return assign_node(left, right, str(op))
 
     # x = 10  ==>  set_[temp_]variable = { x = 10 }
     # Temp is the default; a leading '&' (e.g. &x) marks a persistent variable.
@@ -30,10 +34,7 @@ class AssignmentsMixin:
     def short_assign(self, items):
         var_name = self._check_var_name(str(items[0]))
         # A country tag reaches the RHS as ("COUNTRY_TAG", tag); emit the bare tag.
-        var_value = self._unwrap_tag(items[2])
-        cmd = "set_temp_variable" if self._var_is_temp(var_name) else "set_variable"
-        name = self._strip_persist(var_name)
-        return ("ASSIGN", cmd, "=", ("BLOCK", [("ASSIGN", name, "=", var_value)]))
+        return self._variable_effect("set_variable", var_name, unwrap_tag(items[2]))
 
     # a, b, c = 1, 2, 3  ->  three separate set_[temp_]variable statements, each
     # by its own '&' marker. The EQUAL_OP token splits targets from values.
@@ -51,9 +52,8 @@ class AssignmentsMixin:
         out = []
         assigned = set()
         for tgt, val in zip(targets, values):
-            val = self._unwrap_tag(val)
+            val = unwrap_tag(val)
             name = self._check_var_name(str(tgt))
-            bare = self._strip_persist(name)
             reused = assigned & {self._strip_persist(n) for n in _leaf_names(val)}
             if reused:
                 raise ValueError(
@@ -61,10 +61,8 @@ class AssignmentsMixin:
                     f"already reassigned in the same line; HSL assigns left to "
                     f"right, so a swap like 'a, b = b, a' does not work. Use a "
                     f"temp variable: 't = a', 'a = b', 'b = t'.")
-            assigned.add(bare)
-            cmd = "set_temp_variable" if self._var_is_temp(name) else "set_variable"
-            out.append(("ASSIGN", cmd, "=",
-                        ("BLOCK", [("ASSIGN", bare, "=", val)])))
+            assigned.add(self._strip_persist(name))
+            out.append(self._variable_effect("set_variable", name, val))
         return out
 
     # x = null  ==>  clear_variable = x
@@ -79,19 +77,15 @@ class AssignmentsMixin:
                 f"temp by default. Temp variables drop automatically at the end "
                 f"of their effect scope. (Mark it persistent with '&' if needed.)"
             )
-        return ("ASSIGN", "clear_variable", "=", self._strip_persist(var_name))
+        return assign_node("clear_variable", self._strip_persist(var_name))
 
-    def _variable_cmd(self, var_name, cmds, value):
-        temp_cmd, persistent_cmd = cmds
-        cmd = temp_cmd if self._var_is_temp(var_name) else persistent_cmd
-        name = self._strip_persist(var_name)
-        return ("ASSIGN", cmd, "=", ("BLOCK", [("ASSIGN", name, "=", value)]))
-
+    # x += v  ==>  add_to_[temp_]variable = { x = v }, and so on.
     def math_assign(self, items):
         var_name = self._check_var_name(str(items[0]))
-        return self._variable_cmd(var_name, _MATH_ASSIGN_CMDS[str(items[1])],
-                                  self._unwrap_tag(items[2]))
+        return self._variable_effect(_MATH_ASSIGN_CMDS[str(items[1])], var_name,
+                                     unwrap_tag(items[2]))
 
+    # x++ / x--  ==>  add_to_[temp_]variable / subtract_from_... = { x = 1 }
     def inc_dec(self, items):
         var_name = self._check_var_name(str(items[0]))
-        return self._variable_cmd(var_name, _INC_DEC_CMDS[str(items[1])], 1)
+        return self._variable_effect(_INC_DEC_CMDS[str(items[1])], var_name, 1)

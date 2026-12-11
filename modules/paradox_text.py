@@ -1,15 +1,19 @@
-"""Low-level scanning of Paradox (Clausewitz) script text: comment/string
-skipping, brace matching, block iteration, indentation. No HSL knowledge.
+"""Low-level scanning of Paradox (Clausewitz) script text: comment and string
+skipping, brace matching, block iteration, indentation and text edits. No HSL
+knowledge.
+
+Every scanner here is built on iter_struct, the one loop that knows how
+comments and strings hide braces.
 """
 import re
 
 _STRUCT_CHAR = re.compile(r'[{}#"]')
-_WORD_CHARS = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_')
-_SL_TOKEN = re.compile(r'"[^"]*"|[{}]|[^\s{}]+')
+# A top-level `name = {` with an ASCII identifier name.
+_ANY_BLOCK_HEAD = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z0-9_]+)[ \t\r\n]*=[ \t\r\n]*\{")
 
 
-
-def _indent_width(raw_line):
+def indent_width(raw_line):
     """Number of leading whitespace columns (tab counts as 1 here; only used
     for relative nesting comparisons, so absolute width does not matter)."""
     return len(raw_line) - len(raw_line.lstrip(' \t'))
@@ -17,7 +21,7 @@ def _indent_width(raw_line):
 
 def dedent_lines(lines):
     """Strip the common leading-whitespace prefix from a block of lines."""
-    indents = [_indent_width(l) for l in lines if l.strip()]
+    indents = [indent_width(l) for l in lines if l.strip()]
     if not indents:
         return [l.strip() for l in lines]
     base = min(indents)
@@ -25,14 +29,14 @@ def dedent_lines(lines):
 
 
 # =============================================================================
-# BRACE-AWARE LOCATOR  (find where to inject inside a vanilla .txt block)
+# STRUCTURE SCANNING
 # =============================================================================
 
 
-def _skip_string(text, i):
+def skip_string(text, i):
     """`i` points at the opening quote; return index just past the closing quote.
 
-    Clausewitz strings do NOT use backslash escaping — a backslash is a literal
+    Clausewitz strings do NOT use backslash escaping - a backslash is a literal
     path separator (e.g. "gfx\\interface\\x.dds"), so a string ending in \\" still
     closes at that quote. Treating \\" as an escaped quote would swallow the
     closing quote, run the "string" to end-of-file, and unbalance every brace
@@ -47,7 +51,7 @@ def _skip_string(text, i):
     return i  # unterminated; treat rest as string
 
 
-def _skip_comment(text, i):
+def skip_comment(text, i):
     """`i` points at '#'; return index of the newline (or end)."""
     n = len(text)
     while i < n and text[i] != '\n':
@@ -55,149 +59,118 @@ def _skip_comment(text, i):
     return i
 
 
+def iter_struct(text, start=0, end=None):
+    """Yield (pos, char, after) for every structural element of text[start:end]:
+    each '{' and '}' outside comments and strings, and each comment ('#') and
+    string ('"') as one element. `after` is the index just past the element;
+    a comment or string that starts before `end` may run past it.
 
-
-def _match_closing_brace(text, open_pos):
-    """`open_pos` is the index just AFTER a '{'. Return the index of its
-    matching '}', skipping nested braces, strings and comments.
-
-    Jumps between structural characters (`{ } # "`) via a compiled regex instead
-    of scanning every character, since block bodies are mostly non-structural
-    text. Behaviourally identical to the char-by-char version.
+    Jumps between structural characters with a regex instead of scanning every
+    character, since script text is mostly plain words.
     """
-    depth = 1
-    i = open_pos
-    n = len(text)
+    end = len(text) if end is None else end
     search = _STRUCT_CHAR.search
-    while i < n:
-        m = search(text, i)
+    i = start
+    while i < end:
+        m = search(text, i, end)
         if not m:
-            break
-        c = m.group()
+            return
         p = m.start()
+        c = text[p]
         if c == '#':
-            i = _skip_comment(text, p)
+            after = skip_comment(text, p)
         elif c == '"':
-            i = _skip_string(text, p)
-        elif c == '{':
+            after = skip_string(text, p)
+        else:
+            after = p + 1
+        yield p, c, after
+        i = after
+
+
+def match_closing_brace(text, open_pos):
+    """`open_pos` is the index just AFTER a '{'. Return the index of its
+    matching '}', skipping nested braces, strings and comments."""
+    depth = 1
+    for p, c, _ in iter_struct(text, open_pos):
+        if c == '{':
             depth += 1
-            i = p + 1
-        else:  # '}'
+        elif c == '}':
             depth -= 1
             if depth == 0:
                 return p
-            i = p + 1
     raise ValueError("Unbalanced braces: no matching '}' found")
 
 
+def iter_depth0(text, pattern, start, end):
+    """Yield (match, close_pos) for every match of the compiled `pattern` that
+    starts at brace depth 0 of text[start:end], outside comments and strings.
 
+    A match that ends with '{' opens a block: close_pos is its matching '}' and
+    the scan resumes after it, so the block's insides are never matched. For
+    any other match close_pos is None.
 
-def _is_word_char(text, i):
-    return 0 <= i < len(text) and text[i] in _WORD_CHARS
-
-
-def _iter_named_blocks(text, name, start, end):
-    """Yield (open_pos, close_pos) for every direct-child block `name = { ... }`
-    at brace depth 0 within text[start:end]. open_pos is just AFTER '{',
-    close_pos is the matching '}'.
-
-    A compiled regex locates `name = {` candidates; between the cursor and each
-    candidate only structural characters (`{ } # "`) are inspected to maintain
-    brace depth, and nested blocks are jumped via their closing brace. This
-    avoids the per-character scan (the profiler hot path). Behaviourally
-    identical to the char-by-char version (verified over randomized inputs).
+    A regex locates the candidates; between the cursor and each candidate only
+    structural elements are inspected to keep the depth, so the cost is one
+    pass over the structure instead of one per character.
     """
-    name_pat = re.compile(r"\b" + re.escape(name) + r"\b[ \t\r\n]*=[ \t\r\n]*\{")
-    struct = _STRUCT_CHAR.search
-
     i = start
     depth = 0
     while i < end:
-        m = name_pat.search(text, i, end)
-        limit = m.start() if m else end
-
-        # Update depth over [i, limit) inspecting only structural chars. If a
-        # comment/string starting before `limit` extends past the candidate,
-        # the candidate is inside it -> skip past the obstacle and retry.
-        swallowed = False
-        k = i
-        while True:
-            sm = struct(text, k, end)
-            if not sm or sm.start() >= limit:
-                break
-            c = sm.group()
-            p = sm.start()
-            if c == '#':
-                j = _skip_comment(text, p)
-                if m and j > m.start():
-                    i = j; swallowed = True; break
-                k = j
-            elif c == '"':
-                j = _skip_string(text, p)
-                if m and j > m.start():
-                    i = j; swallowed = True; break
-                k = j
-            elif c == '{':
-                depth += 1; k = p + 1
-            else:  # '}'
-                depth -= 1; k = p + 1
-        if swallowed:
-            continue
+        m = pattern.search(text, i, end)
         if not m:
-            break
+            return
+        # Track the depth up to the candidate. A comment or string that starts
+        # before it and runs past its start hides it: resume after that.
+        resume = None
+        for _, c, after in iter_struct(text, i, m.start()):
+            if c == '{':
+                depth += 1
+            elif c == '}':
+                depth -= 1
+            elif after > m.start():
+                resume = after
+                break
+        if resume is not None:
+            i = resume
+            continue
 
+        opens = m.group().endswith('{')
         if depth == 0:
-            open_pos = m.end()
-            close_pos = _match_closing_brace(text, open_pos)
-            yield (open_pos, close_pos)
-            i = close_pos + 1
+            if opens:
+                close_pos = match_closing_brace(text, m.end())
+                yield m, close_pos
+                i = close_pos + 1
+            else:
+                yield m, None
+                i = m.end()
         else:
-            depth += 1
+            if opens:
+                depth += 1
             i = m.end()
 
 
-def _iter_top_level_blocks(text):
-    i = 0
-    n = len(text)
-    depth = 0
-    while i < n:
-        c = text[i]
-        if c == "#":
-            i = _skip_comment(text, i); continue
-        if c == '"':
-            i = _skip_string(text, i); continue
-        if c == "{":
-            depth += 1; i += 1; continue
-        if c == "}":
-            depth -= 1; i += 1; continue
-        if depth == 0 and (c in _WORD_CHARS) and not _is_word_char(text, i - 1):
-            j = i
-            while j < n and text[j] in _WORD_CHARS:
-                j += 1
-            k = j
-            while k < n and text[k] in " \t\r\n":
-                k += 1
-            if k < n and text[k] == "=":
-                k += 1
-                while k < n and text[k] in " \t\r\n":
-                    k += 1
-                if k < n and text[k] == "{":
-                    open_pos = k + 1
-                    close_pos = _match_closing_brace(text, open_pos)
-                    yield (text[i:j], open_pos, close_pos)
-                    i = close_pos + 1
-                    continue
-            i = j
-            continue
-        i += 1
+def iter_named_blocks(text, name, start, end):
+    """Yield (open_pos, close_pos) for every direct-child block `name = { ... }`
+    at brace depth 0 within text[start:end]. open_pos is just AFTER '{',
+    close_pos is the matching '}'."""
+    head = re.compile(r"\b" + re.escape(name) + r"\b[ \t\r\n]*=[ \t\r\n]*\{")
+    for m, close_pos in iter_depth0(text, head, start, end):
+        yield m.end(), close_pos
+
+
+def iter_top_level_blocks(text):
+    """Yield (name, open_pos, close_pos) for every `name = { ... }` block at
+    the top level of the file."""
+    for m, close_pos in iter_depth0(text, _ANY_BLOCK_HEAD, 0, len(text)):
+        yield m.group(1), m.end(), close_pos
 
 
 # =============================================================================
-# SPLICING
+# LINE CONTEXT AND TEXT EDITS
 # =============================================================================
 
 
-def _in_comment_or_string(text, line_start, start):
+def in_comment_or_string(text, line_start, start):
     """True if position `start` lies inside a comment or string on its line."""
     inq = False
     i = line_start
@@ -209,3 +182,13 @@ def _in_comment_or_string(text, line_start, start):
             return True
         i += 1
     return inq
+
+
+def apply_edits(text, edits):
+    """Apply (start, end, replacement) edits to `text`; an insertion has
+    start == end. Edits must not overlap. They are applied from the last start
+    to the first, so the offsets of the edits not yet applied stay valid;
+    edits with the same start keep their list order (stable sort)."""
+    for start, end, replacement in sorted(edits, key=lambda e: e[0], reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text

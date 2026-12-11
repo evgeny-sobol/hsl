@@ -21,7 +21,7 @@ class MiscMixin:
 
     # A bare value on its own line.
     #  - An operator-macro call used as a statement expands to a LIST of
-    #    statements → pass it straight through so it flattens like before.
+    #    statements -> pass it straight through so it flattens like before.
     #  - Any other bare value is wrapped as ("EXPR", value); this is what a
     #    value-macro body looks like, and macro_def unwraps it. Elsewhere it
     #    is effectively inert (a bare value is not a valid standalone effect).

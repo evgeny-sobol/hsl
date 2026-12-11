@@ -5,8 +5,8 @@ Usage:
 
 Writes full output to profile.txt and prints a focused summary: the top
 functions overall, plus the include-pipeline functions specifically
-(expand_single_line_blocks / normalize_eof_braces / _VanillaIndex / splice /
-transpile), so you can see whether they dominate on YOUR real mod.
+(expand_single_line_blocks / normalize_eof_braces / VanillaIndex / splice /
+transpile / the brace scanners), so you can see whether they dominate on YOUR real mod.
 """
 import sys, cProfile, pstats
 from compiler import compile_folder
@@ -34,8 +34,9 @@ st.sort_stats("tottime").print_stats(15)
 # Match include-pipeline functions by name, regardless of path formatting.
 INCLUDE_FUNCS = ("expand_single_line_blocks", "normalize_eof_braces",
                  "_eof_brace_deficit", "transpile_include_source",
-                 "splice_injections", "_VanillaIndex", "_match_closing_brace",
-                 "_normalize_flat_aborts", "parse_include")
+                 "splice_injections", "VanillaIndex", "match_closing_brace",
+                 "iter_struct", "iter_depth0", "normalize_flat_aborts",
+                 "parse_include")
 print("\n" + "=" * 72)
 print("INCLUDE PIPELINE (by cumulative time)")
 print("=" * 72)

@@ -3,10 +3,14 @@ flat-abort normalization, reindentation, injection, and EOF brace balancing.
 """
 import re
 from modules.paradox_text import (
-    _skip_string, _skip_comment, _match_closing_brace,
-    _iter_named_blocks, _iter_top_level_blocks, _in_comment_or_string,
-    _SL_TOKEN,
+    match_closing_brace, iter_struct, iter_depth0, iter_named_blocks,
+    iter_top_level_blocks, in_comment_or_string, apply_edits,
 )
+
+# One token of a single-line block body: a quoted string, a brace, or a run
+# of other non-space characters.
+_SL_TOKEN = re.compile(r'"[^"]*"|[{}]|[^\s{}]+')
+_EQUALS = re.compile(r'=')
 
 
 def _line_indent(text, pos):
@@ -80,7 +84,7 @@ def expand_single_line_blocks_multi(text, names):
         start = m.start()
         line_start = text.rfind('\n', 0, start) + 1
         # Skip a match that sits inside a comment or a string on its line.
-        if _in_comment_or_string(text, line_start, start):
+        if in_comment_or_string(text, line_start, start):
             continue
         # Nested on the same line (`POR = { country_event = { id = x } }`): an
         # enclosing block that is expanded covers it, so leave it as-is here.
@@ -89,7 +93,7 @@ def expand_single_line_blocks_multi(text, names):
             continue
         open_pos = m.end()                      # index just after '{'
         try:
-            close_pos = _match_closing_brace(text, open_pos)
+            close_pos = match_closing_brace(text, open_pos)
         except ValueError:
             continue
         block_text = text[open_pos:close_pos]
@@ -142,43 +146,23 @@ def block_edit(text, name_start, open_pos, close_pos, name):
 def _count_top_level_stmts(inner):
     """Count top-level statements (`key = value` / `key = { ... }`) in a trigger
     block body, ignoring comments, strings, and nested braces."""
-    count = 0
-    depth = 0
-    i = 0
-    n = len(inner)
-    while i < n:
-        c = inner[i]
-        if c == '#':
-            i = _skip_comment(inner, i)
-            continue
-        if c == '"':
-            i = _skip_string(inner, i)
-            continue
-        if c == '{':
-            depth += 1
-        elif c == '}':
-            depth -= 1
-        elif c == '=' and depth == 0:
-            count += 1
-        i += 1
-    return count
+    return sum(1 for _ in iter_depth0(inner, _EQUALS, 0, len(inner)))
 
 
-def _normalize_flat_aborts(text):
+def normalize_flat_aborts(text):
     """Wrap any flat `abort = { ... }` (a top-level plan block whose abort has no
     direct OR child) into `abort = { OR = { ... } }`, so an include that
     navigates abort:/OR: can add a branch. When the flat abort has 2+ direct
     conditions, wrap them in `AND = { ... }` inside `OR = { ... }` so the
     vanilla implicit-AND semantics are preserved. OR-form and missing aborts
-    are left as-is. Operates on an in-memory copy only. Applied bottom-up so
-    offsets stay valid."""
+    are left as-is. Operates on an in-memory copy only."""
     edits = []
-    for name, o, c in _iter_top_level_blocks(text):
-        ablocks = list(_iter_named_blocks(text, "abort", o, c))
+    for _name, o, c in iter_top_level_blocks(text):
+        ablocks = list(iter_named_blocks(text, "abort", o, c))
         if not ablocks:
             continue
         ao, ac = ablocks[0]
-        if list(_iter_named_blocks(text, "OR", ao, ac)):
+        if list(iter_named_blocks(text, "OR", ao, ac)):
             continue
         inner = text[ao:ac]
         astart = text.rfind("abort", o, ao)
@@ -200,9 +184,7 @@ def _normalize_flat_aborts(text):
             ).strip("\n")
             replacement = f"abort = {{\n{base}\tOR = {{\n{wrapped}\n{base}\t}}\n{base}}}"
         edits.append((astart, ac + 1, replacement))
-    for s, e, r in sorted(edits, key=lambda t: t[0], reverse=True):
-        text = text[:s] + r + text[e:]
-    return text
+    return apply_edits(text, edits)
 
 
 def reindent_fragment(fragment, content_indent):
@@ -222,49 +204,33 @@ def splice_injections(text, injections):
     Apply a list of (insert_pos, payload_text) to `text`.
 
     `payload_text` is the already-reindented block of lines to insert
-    immediately before `insert_pos` (the closing brace). Applied from the
-    bottom up so earlier offsets stay valid. Text is '\\n'-only: files are read
-    in text mode, which normalizes CRLF.
+    immediately before `insert_pos` (the closing brace). Each payload is made
+    to end with exactly one newline, so the injected content sits on its own
+    lines before the '}'. Text is '\\n'-only: files are read in text mode,
+    which normalizes CRLF.
     """
-    for insert_pos, payload in sorted(injections, key=lambda t: t[0], reverse=True):
-        # Ensure the injected content sits on its own line(s) ending before '}'.
-        chunk = payload.rstrip('\n') + '\n'
-        text = text[:insert_pos] + chunk + text[insert_pos:]
-    return text
+    return apply_edits(text, [(pos, pos, payload.rstrip('\n') + '\n')
+                              for pos, payload in injections])
 
 
 # =============================================================================
-# ORCHESTRATION  (compile_fragment is injected so this stays lark-free/testable)
+# EOF BRACE BALANCING
 # =============================================================================
 
 
 def _eof_brace_deficit(text):
     """Net unclosed '{' at EOF (comments and strings ignored), plus whether the
     running depth ever went negative. A negative excursion means a stray or
-    misplaced '}' — a real structural defect, not a simple unterminated tail."""
-    i = 0
-    n = len(text)
+    misplaced '}' - a real structural defect, not a simple unterminated tail."""
     depth = 0
     went_negative = False
-    while i < n:
-        c = text[i]
-        if c == '#':
-            i = _skip_comment(text, i)
-            continue
-        if c == '"':
-            i = _skip_string(text, i)
-            continue
+    for _, c, _ in iter_struct(text):
         if c == '{':
             depth += 1
-            i += 1
-            continue
-        if c == '}':
+        elif c == '}':
             depth -= 1
             if depth < 0:
                 went_negative = True
-            i += 1
-            continue
-        i += 1
     return depth, went_negative
 
 

@@ -8,12 +8,12 @@ import re
 
 from modules.include_parser import parse_include
 from modules.navigation import (
-    find_injection_point, _VanillaIndex, resolve_block_span, resolve_child_span,
-    _selector_repr,
+    find_injection_point, VanillaIndex, resolve_block_span, resolve_child_span,
+    selector_repr,
 )
-from modules.paradox_text import dedent_lines
+from modules.paradox_text import apply_edits, dedent_lines
 from modules.splicing import (
-    expand_single_line_blocks_multi, _normalize_flat_aborts,
+    expand_single_line_blocks_multi, normalize_flat_aborts,
     reindent_fragment, splice_injections, normalize_eof_braces,
     closing_brace_alone, block_name_start, block_edit,
 )
@@ -48,20 +48,17 @@ def _render_local_hsl(items, indent=0):
 
 
 def _resolve_nav(vanilla_text, nav_path, index):
-    """Where to inject for a navigate path.
+    """Where to inject for a navigate path: (insert_pos, content_indent,
+    at_file_start).
 
     Empty path => file scope. File-scope content (e.g. top-level `@CONSTANT = N`
-    declarations) is injected at the START of the file, since HoI4 constants read
-    best when declared up top. The third return value is a placement flag:
-      'leading'  - prepend a newline before the fragment (join onto prior text);
-      'trailing' - append a newline after the fragment (separate it from the text
-                   that follows, used for the start-of-file case);
-      None       - no extra newline needed."""
+    declarations) is injected at the START of the file, since HoI4 constants
+    read best when declared up top; at_file_start tells the caller to end the
+    fragment with a newline that separates it from the text that follows."""
     if not nav_path:
-        # Inject at column 0, before all existing content.
-        return 0, '', 'trailing'
+        return 0, '', True
     insert_pos, content_indent = find_injection_point(vanilla_text, nav_path, index)
-    return insert_pos, content_indent, None
+    return insert_pos, content_indent, False
 
 
 def _collect(node, nav_path, vanilla_text, compile_fragment, injections, index):
@@ -78,12 +75,11 @@ def _collect(node, nav_path, vanilla_text, compile_fragment, injections, index):
             nav_children.append(it)
 
     if local:
-        insert_pos, content_indent, nl = _resolve_nav(vanilla_text, nav_path, index)
+        insert_pos, content_indent, at_file_start = _resolve_nav(
+            vanilla_text, nav_path, index)
         fragment = compile_fragment(_render_local_hsl(local))
         reindented = reindent_fragment(fragment, content_indent)
-        if nl == 'leading':
-            reindented = '\n' + reindented
-        elif nl == 'trailing':
+        if at_file_start:
             reindented = reindented + '\n'
         injections.append((insert_pos, reindented))
 
@@ -119,7 +115,7 @@ def expand_injection_targets(text, paths):
     Returns (text, index): the index is built over the returned text, so the
     caller can reuse it."""
     while True:
-        index = _VanillaIndex(text)
+        index = VanillaIndex(text)
         found = {}
         for path in paths:
             name = path[-1][0]
@@ -140,8 +136,7 @@ def expand_injection_targets(text, paths):
             edits.append(edit)
             if '\n' not in text[open_pos:close_pos]:
                 covered = close_pos + 1
-        for s, e, rep in sorted(edits, key=lambda t: t[0], reverse=True):
-            text = text[:s] + rep + text[e:]
+        text = apply_edits(text, edits)
 
 
 def _collect_nav_names(node, acc):
@@ -206,8 +201,8 @@ def _removal_span(text, name, child_open, child_close):
     return start, end
 
 
-def _removal_spans(vanilla_text, index, removals):
-    """Turn removal requests into (start, end) text spans to delete. See
+def _removal_edits(vanilla_text, index, removals):
+    """Turn removal requests into (start, end, '') edits that delete text. See
     _removal_span for the exact extent of each span."""
     spans = []
     for nav_path, name, selector in removals:
@@ -215,7 +210,7 @@ def _removal_spans(vanilla_text, index, removals):
         child_open, child_close = resolve_child_span(
             index, name, selector, parent_open, parent_close)
         start, end = _removal_span(vanilla_text, name, child_open, child_close)
-        spans.append((start, end, _selector_repr(name, selector)))
+        spans.append((start, end, selector_repr(name, selector)))
     # Deleting the same or nested text twice would cut into unrelated blocks.
     spans.sort()
     for (_, a_end, a_name), (b_start, _, b_name) in zip(spans, spans[1:]):
@@ -224,13 +219,7 @@ def _removal_spans(vanilla_text, index, removals):
                 f"Removals '-{a_name}:' and '-{b_name}:' target the same or "
                 f"overlapping block. Use index selectors (-name[0]:, -name[1]:) "
                 f"to remove several blocks with one name.")
-    return [(s, e) for s, e, _ in spans]
-
-
-def _apply_removals(text, spans):
-    for start, end in sorted(spans, key=lambda t: t[0], reverse=True):
-        text = text[:start] + text[end:]
-    return text
+    return [(s, e, '') for s, e, _ in spans]
 
 
 def transpile_include_source(vanilla_text, include_source, compile_fragment):
@@ -261,7 +250,7 @@ def transpile_include_source(vanilla_text, include_source, compile_fragment):
     # If the include navigates into an abort block, flat aborts must be wrapped
     # in OR so the abort:/OR: path resolves.
     if "abort" in nav_names:
-        vanilla_text = _normalize_flat_aborts(vanilla_text)
+        vanilla_text = normalize_flat_aborts(vanilla_text)
 
     # Injection targets the name pass did not reach are expanded here, before
     # the index is built, so every offset below refers to the final text.
@@ -274,9 +263,9 @@ def transpile_include_source(vanilla_text, include_source, compile_fragment):
     removals = []
     _collect_removals(root, [], removals)
     if removals:
-        vanilla_text = _apply_removals(
-            vanilla_text, _removal_spans(vanilla_text, index, removals))
-        index = _VanillaIndex(vanilla_text)
+        vanilla_text = apply_edits(
+            vanilla_text, _removal_edits(vanilla_text, index, removals))
+        index = VanillaIndex(vanilla_text)
 
     injections = []
     _collect(root, [], vanilla_text, compile_fragment, injections, index)
