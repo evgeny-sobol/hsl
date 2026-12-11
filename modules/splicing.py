@@ -3,12 +3,21 @@ flat-abort normalization, reindentation, injection, and EOF brace balancing.
 """
 import re
 from modules.paradox_text import (
-    _skip_string, _skip_comment, _match_closing_brace, _is_word_char,
+    _skip_string, _skip_comment, _match_closing_brace,
     _iter_named_blocks, _iter_top_level_blocks, _in_comment_or_string,
     _SL_TOKEN,
 )
 
-_WS = " \t\r\n"
+
+def _line_indent(text, pos):
+    """Leading whitespace of the line that holds `pos`, used as the indent of an
+    expanded block. Text that precedes the block on its line (for example
+    `cost = 75 ai_will_do = { ... }`) is not part of that indent."""
+    line_start = text.rfind('\n', 0, pos) + 1
+    end = line_start
+    while end < pos and text[end] in ' \t':
+        end += 1
+    return text[line_start:end]
 
 
 def _reflow_single_line_body(inner, base_indent):
@@ -41,22 +50,22 @@ def _reflow_single_line_body(inner, base_indent):
     return '\n'.join(lines)
 
 
-_WS = " \t\r\n"
+def _single_line_rep(name, block_text, indent):
+    """Multi-line form of `name = { block_text }`, the name sitting at `indent`."""
+    body = _reflow_single_line_body(block_text.strip(), indent)
+    if body is None:
+        return f"{name} = {{\n{indent}}}"
+    return f"{name} = {{\n{body}\n{indent}}}"
 
 
 def expand_single_line_blocks_multi(text, names):
     """Expand every single-line `name = { ... }` block for ALL given names in
-    ONE pass. Replaces calling expand_single_line_blocks once per name, which
-    was O(text x names) with a per-character Python scan (the profiler hot spot:
-    ~125M _is_word_char calls). A compiled regex locates `name = {` candidates
-    at C speed; comment/string false positives are filtered per match.
+    ONE pass. A compiled regex locates `name = {` candidates; comment/string
+    false positives are filtered per match.
 
-    Behaviourally identical to applying the single-name version sequentially
-    (verified byte-for-byte over randomized inputs and edge cases).
-
-    Nested same-line blocks (`outer = { name = { ... } }`) are left alone:
-    expanding them would steal the parent's `{` into the indent and unbalance
-    braces. Includes never inject into those targets anyway.
+    Nested same-line blocks (`outer = { name = { ... } }`) are left alone here:
+    the enclosing block's expansion covers them, and a target that is still
+    single-line is expanded by expand_injection_targets in includes.py.
     """
     names = [n for n in names if n]
     if not names:
@@ -73,10 +82,9 @@ def expand_single_line_blocks_multi(text, names):
         # Skip a match that sits inside a comment or a string on its line.
         if _in_comment_or_string(text, line_start, start):
             continue
-        # Nested on the same line (`POR = { country_event = { id = x } }`):
-        # expanding would treat `POR = { ` as indent and unbalance braces.
-        # Includes never inject into those; find_injection_point already
-        # rejects single-line targets. Leave them as-is.
+        # Nested on the same line (`POR = { country_event = { id = x } }`): an
+        # enclosing block that is expanded covers it, so leave it as-is here.
+        # expand_injection_targets handles it when an include injects into it.
         if '{' in text[line_start:start]:
             continue
         open_pos = m.end()                      # index just after '{'
@@ -87,70 +95,83 @@ def expand_single_line_blocks_multi(text, names):
         block_text = text[open_pos:close_pos]
         if '\n' in block_text:                  # multi-line already; leave as-is
             continue
-        name = m.group(1)
-        base_indent = text[line_start:start]
-        body = _reflow_single_line_body(block_text.strip(), base_indent)
         out.append(text[pos:start])
-        if body is not None:
-            out.append(f"{name} = {{\n{body}\n{base_indent}}}")
-        else:
-            out.append(f"{name} = {{\n{base_indent}}}")
+        out.append(_single_line_rep(m.group(1), block_text, _line_indent(text, start)))
         pos = close_pos + 1
     out.append(text[pos:])
     return "".join(out)
 
 
-def expand_single_line_blocks(text, name):
-    out = []
+def closing_brace_alone(text, close_pos):
+    """True when the '}' at close_pos is the first character on its line."""
+    return text[text.rfind('\n', 0, close_pos) + 1:close_pos].strip() == ''
+
+
+def block_name_start(text, open_pos, name):
+    """Index of `name` in the `name = {` whose '{' is at open_pos - 1."""
+    i = open_pos - 2
+    while i >= 0 and text[i] in ' \t\r\n':
+        i -= 1
+    if i < 0 or text[i] != '=':
+        raise ValueError(f"Internal error: no '=' in front of block '{name}'")
+    i -= 1
+    while i >= 0 and text[i] in ' \t\r\n':
+        i -= 1
+    start = i - len(name) + 1
+    if start < 0 or text[start:i + 1] != name:
+        raise ValueError(f"Internal error: block name '{name}' not found")
+    return start
+
+
+def block_edit(text, name_start, open_pos, close_pos, name):
+    """Edit (start, end, replacement) that makes the block `name = { ... }` ready
+    for injection: a single-line block is reflowed (nested blocks included), a
+    multi-line block whose '}' shares its line with text gets that '}' moved
+    onto its own line. Returns None when the block is already ready."""
+    block_text = text[open_pos:close_pos]
+    indent = _line_indent(text, name_start)
+    if '\n' not in block_text:
+        return (name_start, close_pos + 1,
+                _single_line_rep(name, block_text, indent))
+    if closing_brace_alone(text, close_pos):
+        return None
+    cut = open_pos + len(block_text.rstrip(' \t\r'))
+    return (cut, close_pos + 1, f"\n{indent}}}")
+
+
+def _count_top_level_stmts(inner):
+    """Count top-level statements (`key = value` / `key = { ... }`) in a trigger
+    block body, ignoring comments, strings, and nested braces."""
+    count = 0
+    depth = 0
     i = 0
-    n = len(text)
-    nlen = len(name)
+    n = len(inner)
     while i < n:
-        c = text[i]
+        c = inner[i]
         if c == '#':
-            j = _skip_comment(text, i)
-            out.append(text[i:j]); i = j; continue
+            i = _skip_comment(inner, i)
+            continue
         if c == '"':
-            j = _skip_string(text, i)
-            out.append(text[i:j]); i = j; continue
-        if not _is_word_char(text, i - 1) \
-                and text.startswith(name, i) \
-                and not _is_word_char(text, i + nlen):
-            j = i + nlen
-            k = j
-            while k < n and text[k] in ' \t\r\n':
-                k += 1
-            if k < n and text[k] == '=':
-                k += 1
-                while k < n and text[k] in ' \t\r\n':
-                    k += 1
-                if k < n and text[k] == '{':
-                    line_start = text.rfind('\n', 0, i) + 1
-                    if '{' in text[line_start:i]:
-                        out.append(text[i:j]); i = j; continue
-                    open_pos = k + 1
-                    close_pos = _match_closing_brace(text, open_pos)
-                    block_text = text[open_pos:close_pos]
-                    if '\n' not in block_text:
-                        base_indent = text[line_start:i]
-                        body = _reflow_single_line_body(block_text.strip(), base_indent)
-                        if body is not None:
-                            out.append(f"{name} = {{\n{body}\n{base_indent}}}")
-                        else:
-                            out.append(f"{name} = {{\n{base_indent}}}")
-                        i = close_pos + 1
-                        continue
-            out.append(text[i:j]); i = j; continue
-        out.append(c); i += 1
-    return ''.join(out)
+            i = _skip_string(inner, i)
+            continue
+        if c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+        elif c == '=' and depth == 0:
+            count += 1
+        i += 1
+    return count
 
 
 def _normalize_flat_aborts(text):
     """Wrap any flat `abort = { ... }` (a top-level plan block whose abort has no
     direct OR child) into `abort = { OR = { ... } }`, so an include that
-    navigates abort:/OR: can add a branch. OR-form and missing aborts are left
-    as-is. Operates on an in-memory copy only. Applied bottom-up so offsets stay
-    valid."""
+    navigates abort:/OR: can add a branch. When the flat abort has 2+ direct
+    conditions, wrap them in `AND = { ... }` inside `OR = { ... }` so the
+    vanilla implicit-AND semantics are preserved. OR-form and missing aborts
+    are left as-is. Operates on an in-memory copy only. Applied bottom-up so
+    offsets stay valid."""
     edits = []
     for name, o, c in _iter_top_level_blocks(text):
         ablocks = list(_iter_named_blocks(text, "abort", o, c))
@@ -161,14 +182,23 @@ def _normalize_flat_aborts(text):
             continue
         inner = text[ao:ac]
         astart = text.rfind("abort", o, ao)
-        line_start = text.rfind("\n", 0, astart) + 1
-        base = text[line_start:astart]
+        base = _line_indent(text, astart)
         inner_lines = inner.strip("\n").split("\n")
-        wrapped = "\n".join(
-            (base + "\t\t" + l.strip()) if l.strip() else ""
-            for l in inner_lines
-        ).strip("\n")
-        replacement = f"abort = {{\n{base}\tOR = {{\n{wrapped}\n{base}\t}}\n{base}}}"
+        if _count_top_level_stmts(inner) >= 2:
+            wrapped = "\n".join(
+                (base + "\t\t\t" + l.strip()) if l.strip() else ""
+                for l in inner_lines
+            ).strip("\n")
+            replacement = (
+                f"abort = {{\n{base}\tOR = {{\n{base}\t\tAND = {{\n"
+                f"{wrapped}\n{base}\t\t}}\n{base}\t}}\n{base}}}"
+            )
+        else:
+            wrapped = "\n".join(
+                (base + "\t\t" + l.strip()) if l.strip() else ""
+                for l in inner_lines
+            ).strip("\n")
+            replacement = f"abort = {{\n{base}\tOR = {{\n{wrapped}\n{base}\t}}\n{base}}}"
         edits.append((astart, ac + 1, replacement))
     for s, e, r in sorted(edits, key=lambda t: t[0], reverse=True):
         text = text[:s] + r + text[e:]
@@ -193,15 +223,12 @@ def splice_injections(text, injections):
 
     `payload_text` is the already-reindented block of lines to insert
     immediately before `insert_pos` (the closing brace). Applied from the
-    bottom up so earlier offsets stay valid.
+    bottom up so earlier offsets stay valid. Text is '\\n'-only: files are read
+    in text mode, which normalizes CRLF.
     """
-    # Detect dominant newline style of the host file.
-    newline = '\r\n' if text.count('\r\n') >= text.count('\n') - text.count('\r\n') else '\n'
-
     for insert_pos, payload in sorted(injections, key=lambda t: t[0], reverse=True):
-        block = payload.replace('\r\n', '\n').replace('\n', newline)
         # Ensure the injected content sits on its own line(s) ending before '}'.
-        chunk = block.rstrip('\n').rstrip('\r') + newline
+        chunk = payload.rstrip('\n') + '\n'
         text = text[:insert_pos] + chunk + text[insert_pos:]
     return text
 

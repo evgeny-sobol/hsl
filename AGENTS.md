@@ -23,4 +23,3 @@ Think in English, talk to the user in Russian, write artifacts in English. See `
 ### Characters
 
 Docs and code comments use plain ASCII only, no typographic characters. See `docs/agents/characters.md`.
-

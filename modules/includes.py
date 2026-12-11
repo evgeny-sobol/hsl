@@ -4,14 +4,18 @@ splicing; this module wires them together.
 
 Public entry point: transpile_include_source (used by the compiler).
 """
+import re
+
 from modules.include_parser import parse_include
 from modules.navigation import (
     find_injection_point, _VanillaIndex, resolve_block_span, resolve_child_span,
+    _selector_repr,
 )
 from modules.paradox_text import dedent_lines
 from modules.splicing import (
     expand_single_line_blocks_multi, _normalize_flat_aborts,
     reindent_fragment, splice_injections, normalize_eof_braces,
+    closing_brace_alone, block_name_start, block_edit,
 )
 
 
@@ -88,6 +92,58 @@ def _collect(node, nav_path, vanilla_text, compile_fragment, injections, index):
                  vanilla_text, compile_fragment, injections, index)
 
 
+def _collect_injection_paths(node, nav_path, acc):
+    """Navigate paths of the blocks that receive injected content (a node with
+    direct leaves or created sub-blocks). File scope has no block, so it is
+    skipped."""
+    if nav_path and any(isinstance(it, tuple) or it.create for it in node.items):
+        acc.append(list(nav_path))
+    for it in node.items:
+        if isinstance(it, tuple) or it.create or it.remove:
+            continue
+        _collect_injection_paths(it, nav_path + [(it.name, it.selector)], acc)
+
+
+def expand_injection_targets(text, paths):
+    """Make every injection target ready: its closing brace must stand alone on
+    its line (see splicing.block_edit).
+
+    The name pass in splicing.py skips some blocks, for example a block that
+    follows another '{' on its line, so they can still be single-line here, or
+    multi-line with the brace after text. Each round finds the targets that are
+    not ready, edits them, and re-indexes, because every edit moves the offsets
+    after it. Within one round an edit never overlaps another: a reflowed block
+    already covers the blocks nested in it, and those are handled in a later
+    round if they still need it.
+
+    Returns (text, index): the index is built over the returned text, so the
+    caller can reuse it."""
+    while True:
+        index = _VanillaIndex(text)
+        found = {}
+        for path in paths:
+            name = path[-1][0]
+            open_pos, close_pos = resolve_block_span(index, path)
+            if not closing_brace_alone(text, close_pos):
+                found[(open_pos, close_pos)] = name
+        if not found:
+            return text, index
+        edits = []
+        covered = 0
+        for (open_pos, close_pos), name in sorted(found.items()):
+            if open_pos < covered:
+                continue
+            name_start = block_name_start(text, open_pos, name)
+            edit = block_edit(text, name_start, open_pos, close_pos, name)
+            if edit is None:
+                continue
+            edits.append(edit)
+            if '\n' not in text[open_pos:close_pos]:
+                covered = close_pos + 1
+        for s, e, rep in sorted(edits, key=lambda t: t[0], reverse=True):
+            text = text[:s] + rep + text[e:]
+
+
 def _collect_nav_names(node, acc):
     for it in node.items:
         if isinstance(it, tuple) or it.create or it.remove:
@@ -119,23 +175,56 @@ def _collect_removals(node, nav_path, acc):
             _collect_removals(it, nav_path + [(it.name, it.selector)], acc)
 
 
+def _block_head(name):
+    return re.compile(r"\b" + re.escape(name) + r"[ \t]*=[ \t]*\{")
+
+
+def _removal_span(text, name, child_open, child_close):
+    """(start, end) of the text that removes the block `name = { ... }`.
+    `child_open` is the index just after its '{' and `child_close` the index of
+    its matching '}'.
+
+    A block that starts its line is removed with its whole line(s), so the
+    deleted block leaves no dangling blank line. When other text shares the
+    line (`cost = 75 name = { ... }`), only the block is cut and that text stays.
+    """
+    line_start = text.rfind('\n', 0, child_open) + 1
+    end = child_close + 1
+    while end < len(text) and text[end] in ' \t\r':
+        end += 1
+    heads = [m for m in _block_head(name).finditer(text, line_start, child_open)
+             if m.end() == child_open]
+    if not heads or text[line_start:heads[-1].start()].strip() == '':
+        if end < len(text) and text[end] == '\n':
+            end += 1
+        return line_start, end
+    start = heads[-1].start()
+    if end < len(text) and text[end] != '\n':
+        return start, end                   # text follows: keep its separation
+    while start > line_start and text[start - 1] in ' \t':
+        start -= 1                          # nothing follows: drop the gap too
+    return start, end
+
+
 def _removal_spans(vanilla_text, index, removals):
-    """Turn removal requests into (start, end) text spans to delete. A span runs
-    from the start of the child's header line through the end of its closing
-    brace line, so the deleted block leaves no dangling blank line."""
+    """Turn removal requests into (start, end) text spans to delete. See
+    _removal_span for the exact extent of each span."""
     spans = []
     for nav_path, name, selector in removals:
         parent_open, parent_close = resolve_block_span(index, nav_path)
         child_open, child_close = resolve_child_span(
             index, name, selector, parent_open, parent_close)
-        start = vanilla_text.rfind('\n', 0, child_open) + 1
-        end = child_close + 1
-        while end < len(vanilla_text) and vanilla_text[end] in ' \t\r':
-            end += 1
-        if end < len(vanilla_text) and vanilla_text[end] == '\n':
-            end += 1
-        spans.append((start, end))
-    return spans
+        start, end = _removal_span(vanilla_text, name, child_open, child_close)
+        spans.append((start, end, _selector_repr(name, selector)))
+    # Deleting the same or nested text twice would cut into unrelated blocks.
+    spans.sort()
+    for (_, a_end, a_name), (b_start, _, b_name) in zip(spans, spans[1:]):
+        if b_start < a_end:
+            raise ValueError(
+                f"Removals '-{a_name}:' and '-{b_name}:' target the same or "
+                f"overlapping block. Use index selectors (-name[0]:, -name[1]:) "
+                f"to remove several blocks with one name.")
+    return [(s, e) for s, e, _ in spans]
 
 
 def _apply_removals(text, spans):
@@ -174,7 +263,11 @@ def transpile_include_source(vanilla_text, include_source, compile_fragment):
     if "abort" in nav_names:
         vanilla_text = _normalize_flat_aborts(vanilla_text)
 
-    index = _VanillaIndex(vanilla_text)
+    # Injection targets the name pass did not reach are expanded here, before
+    # the index is built, so every offset below refers to the final text.
+    injection_paths = []
+    _collect_injection_paths(root, [], injection_paths)
+    vanilla_text, index = expand_injection_targets(vanilla_text, injection_paths)
 
     # `-name:` removals run before injections: they change the text, so the
     # injection pass re-indexes afterwards.
