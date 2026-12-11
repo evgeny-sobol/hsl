@@ -1,5 +1,5 @@
 # =============================================================================
-# HSL — HoI4 Scripting Language: feature showcase
+# HSL - HoI4 Scripting Language: feature showcase
 # Compiles to Paradox Clausewitz script. Every construct below is live.
 # =============================================================================
 
@@ -26,12 +26,17 @@ century /= 2
 # Tuple assignment: one statement per pair, each by its own `&` marker.
 &budget, rand_min, rand_max = 100, 26, 30
 
+# Clamp in place with the stdlib macros: $clamp_variable for a persistent
+# variable, $clamp_temp_variable for a temp one.
+$clamp_variable(&budget, 0, 50)
+$clamp_temp_variable(rand_max, rand_min, 28)
+
 
 # -----------------------------------------------------------------------------
 # Arithmetic expressions (operator precedence, parentheses, math builtins)
 # -----------------------------------------------------------------------------
 # Full C-like precedence: ** > * / % > + -. Parentheses override it. The whole
-# tree compiles to one nested accumulator value-block — no temp scaffolding.
+# tree compiles to one nested accumulator value-block - no temp scaffolding.
 a = 1 + 2 * 3
 b = (1 + 2) * 3
 c = 2 ** 3 ** 2
@@ -44,7 +49,7 @@ dist = abs(a - b)
 
 # Line continuations: a trailing operator (or an explicit `\`) joins the next
 # physical line into one logical expression. Indentation on the continuation
-# line is ignored — useful for long formulas.
+# line is ignored - useful for long formulas.
 f = 1.5 * (mtth:democracy_factor + mtth:fascism_factor) /
     (2 * mtth:democracy_factor + mtth:communism_factor + mtth:fascism_factor) * 2
 g = 10 + 20 + \
@@ -84,6 +89,20 @@ if not is_historical_focus_on():
 if enemies_count != 0:
   log("Has enemies")
 
+# A country tag on the right is a plain trigger; `!=` negates it.
+if original_tag != $GER:
+  log("Not Germany")
+
+# true / false arguments become the engine's yes / no.
+if is_ai(false):
+  log("Human player")
+
+# `pass` is an empty branch.
+if is_major():
+  pass
+else:
+  log("Minor country")
+
 # -----------------------------------------------------------------------------
 # match / case (compiles to if / else_if / else)
 # -----------------------------------------------------------------------------
@@ -98,16 +117,27 @@ match rival_ideology:
   case _:
     pop = 0
 
+# `break` inside a match arm leaves the enclosing loop.
+while counter < 10:
+  counter++
+  match counter:
+    case 5:
+      break
+
 
 # -----------------------------------------------------------------------------
 # Loops: numeric range, while, scope iteration, indexed array iteration
 # -----------------------------------------------------------------------------
-# range(end) / range(start, end) / range(start, end, step) — end exclusive.
+# range(end) / range(start, end) / range(start, end, step) - end exclusive.
 for i in range(5):
   log("tick [?i]")
 
 for j in range(2, 30, 3):
   log("step [?j]")
+
+# A negative step counts down; the step must be a number literal.
+for k in range(10, 0, -2):
+  log("countdown [?k]")
 
 # while runs its body until the condition (a limit trigger) fails.
 while enemies[].size() < 4:
@@ -140,6 +170,10 @@ pick_idx = enemies[].rand_idx()
 # resize(n) pads with 0 (or truncates); resize(n, v) pads with a given value.
 reserves[].resize(3)
 reserves[].resize(5, -1)
+
+# `arr[] == null` tests for an empty array, `arr[] = null` clears it.
+if reserves[] != null:
+  reserves[] = null
 
 # Membership works as a statement and inside conditions.
 if USA in enemies[] and enemies_count > 0:
@@ -191,11 +225,24 @@ get_sorted_scored_countries(democratic_scorer, &democracies[], &democracy_scores
 
 weight = mtth:base_weight
 saved = var:cached_value
+ideology = token:fascism
+
+# A prefixed ref opens a scope; `[i]` indexes an array element.
+var:enemies[0]:
+  add_stability(0.01)
+event_target:wartime_ally:
+  add_political_power(50)
+# `ref->trigger(arg)` is the one-line form, as a statement.
+var:largest_democracy->has_war_with(ROOT)
+
+# `name[a, b, c]` is a list trigger: name = { a b c }.
+if owns_any_state_of[64, 65, 66]:
+  log("Owns a Low Countries state")
 
 # -----------------------------------------------------------------------------
 # Macros (compile-time expansion; defaults and optional params supported)
 # -----------------------------------------------------------------------------
-# Define BEFORE any call — the transformer registers macros top-to-bottom.
+# Define BEFORE any call - the transformer registers macros top-to-bottom.
 macro grant_boost(_amount_):
   add_stability(_amount_)
   add_war_support(_amount_)
@@ -206,7 +253,7 @@ $grant_boost(0.05)
 FROM->$grant_boost(0.02)
 $FRA->$grant_boost(0.01)
 
-# Optional params via `if defined(_p_):` — resolved at expansion time against
+# Optional params via `if defined(_p_):` - resolved at expansion time against
 # what the CALLER actually passed (defaults don't count). Kept and spliced
 # inline if every named param was supplied, dropped entirely otherwise.
 # `{param}` interpolates inside an identifier (word-boundary sub can't).
@@ -218,6 +265,25 @@ macro tag_idea(_tag_, _days_=null):
 
 $tag_idea(ENG)          # no days line
 $tag_idea(ENG, 90)      # days = 90
+
+# `else` after `if defined(...)` is resolved at expansion time too.
+macro timed_boost(_days_=null):
+  add_timed_idea:
+    idea(war_boost)
+    if defined(_days_):
+      days(_days_)
+    else:
+      days(30)
+
+$timed_boost()         # days = 30
+$timed_boost(60)       # days = 60
+
+# A body that is one expression makes a value macro: the call is replaced
+# by the expression, and an arithmetic argument stays arithmetic.
+macro twice(_x_):
+  _x_ * 2
+
+doubled = $twice(century + 1)
 
 # -----------------------------------------------------------------------------
 # LINQ-style iteration with filtering
@@ -256,3 +322,8 @@ raw has_opinion: {
   target = GER
   value = 50
 }
+
+# One-line form, and a bare `raw` trigger with no sugar.
+raw has_opinion: { target = ENG value > 25 }
+trigger:
+  raw date > 1939.1.1
