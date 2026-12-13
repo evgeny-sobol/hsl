@@ -1,3 +1,9 @@
+"""HSL compiler: builds every .hsl and .include file in a mod folder into the
+HoI4 .txt files next to them.
+
+Build orchestration lives here; preprocessing, parsing support, macro loading,
+.include splicing and code generation live in modules/.
+"""
 import os
 import re
 import sys
@@ -5,11 +11,18 @@ from lark import Lark
 from lark.indenter import Indenter
 from modules.transformer import HslTransformer
 from modules import includes
+from modules.cli import build_arg_parser, clean_path_arg
 from modules.codegen import generate_hoi4_code
-from modules.freshness import _macro_floor, _mtime, _is_fresh
-from modules.pruning import prune_orphan_txt, _is_nested_checkout, GENERATED_MARKER
+from modules.freshness import macro_floor, is_fresh
+from modules.macro_libraries import load_macro_libraries
+from modules.preprocess import EMPTY_LINE_MARKER, preserve_empty_lines
+from modules.pruning import prune_orphan_txt, GENERATED_MARKER
+from modules.source_tree import walk_sources
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+_EMPTY_LINE_RE = re.compile(r'^[ \t]*' + re.escape(EMPTY_LINE_MARKER) + r'$',
+                            re.MULTILINE)
 
 
 class HslIndenter(Indenter):
@@ -19,160 +32,6 @@ class HslIndenter(Indenter):
     INDENT_type = '_INDENT'
     DEDENT_type = '_DEDENT'
     tab_len = 2
-
-
-def _strip_trailing_comment(line):
-    """Drop a trailing `# ...` comment from a code line.
-
-    A line that is *only* a comment is left alone: those are real statements
-    (the `comment` rule) and survive into the generated script. A '#' inside a
-    double-quoted string is not a comment.
-    """
-    if line.lstrip().startswith('#'):
-        return line
-    in_str = False
-    i = 0
-    while i < len(line):
-        c = line[i]
-        if c == '"' and (i == 0 or line[i - 1] != '\\'):
-            in_str = not in_str
-        elif c == '#' and not in_str:
-            return line[:i].rstrip()
-        i += 1
-    return line
-
-
-# ---------------------------------------------------------------------------
-# Line continuations
-# ---------------------------------------------------------------------------
-# Join physical lines into one logical line BEFORE HslIndenter runs, so a
-# trailing operator (or explicit backslash) does not produce a spurious _NL
-# that ends the statement. Longer suffixes first so '**' wins over '*', etc.
-_CONTINUATION_SUFFIXES = (
-    '**=', '+=', '-=', '*=', '/=',
-    '**', '==', '!=', '<=', '>=',
-    '->',
-    '+', '-', '*', '/', '%',
-    '=', '<', '>',
-    ',',
-    'and', 'or',
-)
-
-
-def _ends_inside_string(s):
-    """True if `s` ends while still inside a double-quoted string."""
-    in_str = False
-    i = 0
-    while i < len(s):
-        c = s[i]
-        if c == '"' and (i == 0 or s[i - 1] != '\\'):
-            in_str = not in_str
-        i += 1
-    return in_str
-
-
-def _code_ends_with_continuation(code):
-    """True if `code` (comment already stripped) ends with a joinable operator."""
-    s = code.rstrip()
-    if not s:
-        return False
-    # Do not treat an unterminated string as a continuation carrier.
-    if _ends_inside_string(s):
-        return False
-    for suf in _CONTINUATION_SUFFIXES:
-        if not s.endswith(suf):
-            continue
-        # '++' / '--' are complete inc/dec statements, not a trailing + or -.
-        # Without this guard, `&x++\n&y--` is wrongly glued into one line.
-        if suf in ('+', '-') and len(s) >= 2 and s[-2] == suf:
-            continue
-        if suf.isalpha():
-            # Word boundary: 'standard' must not match suffix 'and'.
-            before = s[:-len(suf)]
-            if before and (before[-1].isalnum() or before[-1] == '_'):
-                continue
-            return True
-        return True
-    return False
-
-
-def join_line_continuations(source_code):
-    """Merge physical lines that continue an expression into one logical line.
-
-    Two forms (both Python-flavoured):
-      1. Explicit backslash: `expr \\` + newline
-      2. Trailing operator:  `expr /`  + newline  (the common HSL case)
-
-    Runs before empty-line markers and before HslIndenter, so the indenter
-    never sees a fake indent on the continuation line and never emits _NL
-    in the middle of the expression.
-    """
-    lines = source_code.splitlines()
-    if not lines:
-        return source_code
-
-    out = []
-    buf = lines[0]
-
-    for nxt in lines[1:]:
-        # Full-line comments are real statements — never glue onto them.
-        if buf.lstrip().startswith('#'):
-            out.append(buf)
-            buf = nxt
-            continue
-
-        code = _strip_trailing_comment(buf).rstrip()
-
-        # 1) backslash-continuation (ignore if the '\\' sits inside a string)
-        if code.endswith('\\') and not _ends_inside_string(code[:-1]):
-            buf = code[:-1].rstrip() + ' ' + nxt.lstrip()
-            continue
-
-        # 2) operator-continuation
-        if _code_ends_with_continuation(code):
-            buf = code + ' ' + nxt.lstrip()
-            continue
-
-        out.append(buf)
-        buf = nxt
-
-    out.append(buf)
-    return '\n'.join(out)
-
-
-def preserve_empty_lines(source_code):
-    """
-    Finds all empty lines and inserts a hidden comment into each one,
-    copying the indentation level from the next non-empty line.
-    This prevents HslIndenter from breaking the block structure.
-    """
-    # Flatten expression continuations first so Indenter never sees a
-    # mid-expression newline (or a bogus indent on the next physical line).
-    source_code = join_line_continuations(source_code)
-
-    lines = source_code.splitlines()
-    # Trailing comments are stripped before parsing: the grammar only allows a
-    # comment as its own statement, and threading an optional comment through
-    # every statement rule is far more fragile than removing it here.
-    lines = [_strip_trailing_comment(l) for l in lines]
-    for i in range(len(lines)):
-        if lines[i].strip() == '':
-            indent = ""
-            for j in range(i + 1, len(lines)):
-                if lines[j].strip() != '':
-                    match = re.match(r'^[ \t]*', lines[j])
-                    if match:
-                        indent = match.group(0)
-                    break
-            lines[i] = indent + '#___EMPTY_LINE___'
-
-    # Two empty lines at zero indentation at the end:
-    # the first gives HslIndenter a trigger to emit _DEDENT,
-    # the second gives the parser a _NL token after _DEDENT
-    lines.append('')
-    lines.append('')
-
-    return '\n'.join(lines)
 
 
 def compile_fragment(lines, parser, transformer, cache=None):
@@ -185,8 +44,8 @@ def compile_fragment(lines, parser, transformer, cache=None):
     (macros included, since the shared transformer is passed in).
 
     `cache` (optional dict) memoizes results by payload text. Since macros are
-    fixed for the duration of a run, identical payloads — common when many
-    focuses get the same ai_will_do override — are parsed only once.
+    fixed for the duration of a run, identical payloads (common when many
+    focuses get the same ai_will_do override) are parsed only once.
     """
     src = "\n".join(lines)
     if cache is not None and src in cache:
@@ -196,7 +55,7 @@ def compile_fragment(lines, parser, transformer, cache=None):
     tree = parser.parse(prepared)
     ast_data = transformer.transform(tree)
     code = generate_hoi4_code(ast_data)
-    code = re.sub(r'^[ \t]*#___EMPTY_LINE___$', '', code, flags=re.MULTILINE)
+    code = _EMPTY_LINE_RE.sub('', code)
     code = code.rstrip("\n")
 
     if cache is not None:
@@ -228,7 +87,7 @@ def process_include_file(include_path, target_folder, vanilla_root, parser, tran
         print(f"  Vanilla source not found: {vanilla_path}")
         return 'missing'
 
-    if not force and _is_fresh(out_path, [include_path, vanilla_path], macros_mtime):
+    if not force and is_fresh(out_path, [include_path, vanilla_path], macros_mtime):
         return 'skipped'
 
     with open(vanilla_path, "r", encoding="utf-8-sig") as f:
@@ -247,101 +106,6 @@ def process_include_file(include_path, target_folder, vanilla_root, parser, tran
     return 'built'
 
 
-def _load_macro_libraries(target_folder, parser):
-    """Collect and compile every .hml macro library from the compiler's own dir
-    (the standard library) and the target folder, into a shared macro dict.
-
-    Returns (global_macros, macros_mtime) on success, or None on error (a
-    duplicate macro name or an unreadable library), after printing the reason.
-    macros_mtime is the newest library timestamp — an implicit dependency of
-    every output, since all files compile through the macro-aware transformer.
-    """
-    global_macros = {}  # This dictionary will store all processed macros
-
-    # Recursively collect every .hml macro library. Two sources:
-    #   1. the compiler's own directory (the macro "standard library"), and
-    #   2. the target folder (project-local macros).
-    # Deduped by real path so a target inside the compiler dir isn't scanned twice.
-    # Stdlib loads first so project .hml files can call $stdlib macros; each
-    # source is sorted on its own for a deterministic order within that source.
-    seen_hml = set()
-    hml_paths = []
-    for base in (HERE, target_folder):
-        batch = []
-        for root, dirs, files in os.walk(base):
-            # Never descend into nested git checkouts (e.g. a core/ submodule):
-            # their .hml libraries belong to that repo, not to this build.
-            dirs[:] = [d for d in dirs
-                       if not _is_nested_checkout(os.path.join(root, d), base)]
-            for f in files:
-                if not f.endswith('.hml'):
-                    continue
-                p = os.path.realpath(os.path.join(root, f))
-                if p not in seen_hml:
-                    seen_hml.add(p)
-                    batch.append(p)
-        batch.sort()
-        hml_paths.extend(batch)
-
-    # Newest macro-library timestamp: an implicit dependency of EVERY output,
-    # since both .hsl files and .include payloads compile through the macro-aware
-    # transformer. If any .hml changes, dependent outputs must be rebuilt.
-    macros_mtime = 0.0
-    for p in hml_paths:
-        m = _mtime(p)
-        if m is not None and m > macros_mtime:
-            macros_mtime = m
-
-    if hml_paths:
-        print(f"Found macro libraries: {len(hml_paths)}. Loading...")
-
-    # A single transformer fills the shared global_macros dict across all files
-    hml_transformer = HslTransformer(external_macros=global_macros)
-
-    macro_origin = {}  # macro name -> file that first defined it
-
-    for hml_path in hml_paths:
-        relative_path = os.path.relpath(hml_path, target_folder)
-        try:
-            with open(hml_path, "r", encoding="utf-8-sig") as f:
-                hml_code = f.read()
-
-            hml_code = preserve_empty_lines(hml_code)
-            # Parse the HML code into an AST tree using our grammar
-            hml_tree = parser.parse(hml_code)
-
-            # Snapshot before transforming, so we can report what this file
-            # contributes and detect duplicate macro names across files.
-            before = dict(global_macros)
-            hml_transformer.transform(hml_tree)
-
-            added = [k for k in global_macros if k not in before]
-            overridden = [k for k in global_macros
-                          if k in before and global_macros[k] is not before[k]]
-
-            # Duplicate macro definitions are a hard error: the standard
-            # library and project macros share one namespace.
-            if overridden:
-                print("Error: duplicate macro definition(s):")
-                for name in sorted(overridden):
-                    first = os.path.relpath(macro_origin.get(name, '?'), target_folder)
-                    print(f"  - '{name}' redefined in {relative_path} "
-                          f"(first defined in {first})")
-                return None
-
-            for name in added:
-                macro_origin[name] = hml_path
-
-            print(f"  - {relative_path}: +{len(added)} macro(s)")
-
-        except Exception as e:
-            print(f"Error while reading macro library '{relative_path}': {e}")
-            return None
-
-    print(f"Successfully loaded macros: {len(global_macros)}")
-
-    return global_macros, macros_mtime
-
 def _compile_hsl_file(hsl_path, root, target_folder, parser, transformer,
                       macros_mtime, force):
     """Compile one standalone .hsl file into its sibling .txt.
@@ -354,8 +118,8 @@ def _compile_hsl_file(hsl_path, root, target_folder, parser, transformer,
 
     # Incremental build: skip if the .txt is newer than the .hsl. A changed
     # .hml only forces a rebuild when this file actually calls a macro.
-    floor = _macro_floor(hsl_path, txt_path, macros_mtime)
-    if not force and _is_fresh(txt_path, [hsl_path], floor):
+    floor = macro_floor(hsl_path, txt_path, macros_mtime)
+    if not force and is_fresh(txt_path, [hsl_path], floor):
         return 'skipped'
 
     print(f"Compiling: {relative_path}...")
@@ -373,6 +137,48 @@ def _compile_hsl_file(hsl_path, root, target_folder, parser, transformer,
         return 'error'
 
 
+def _compile_include_file(include_path, target_folder, vanilla_root, parser,
+                          transformer, macros_mtime, force, fragment_cache):
+    """Splice one .include into its vanilla file, reporting problems.
+
+    Returns 'built', 'skipped', 'no-vanilla' (no vanilla root given) or
+    'error'."""
+    relative_path = os.path.relpath(include_path, target_folder)
+    filename = os.path.basename(include_path)
+
+    if vanilla_root is None:
+        print(f"Including: {relative_path}...")
+        print("  No vanilla root provided (pass it as the 2nd argument). Skipped.")
+        return 'no-vanilla'
+
+    # A changed .hml only forces an include rebuild when the .include
+    # payload calls a macro. out_path mirrors process_include_file.
+    inc_out = os.path.splitext(include_path)[0] + ".txt"
+    inc_floor = macro_floor(include_path, inc_out, macros_mtime)
+
+    try:
+        status = process_include_file(include_path, target_folder, vanilla_root,
+                                      parser, transformer,
+                                      macros_mtime=inc_floor, force=force,
+                                      fragment_cache=fragment_cache)
+    except (KeyError, ValueError) as e:
+        # Address resolution / structural errors: report and keep going.
+        print(f"Including: {relative_path}...")
+        print(f"  {filename}: {e}")
+        return 'error'
+    except Exception as e:
+        print(f"Including: {relative_path}...")
+        print(f"  Error in include {filename}: {e}")
+        return 'error'
+
+    if status == 'built':
+        print(f"Including: {relative_path}...")
+    elif status == 'missing':
+        # process_include_file has already reported the missing vanilla file.
+        return 'error'
+    return status
+
+
 def compile_folder(target_folder, vanilla_root=None, force=False):
     """
     Recursively finds all .hsl and .include files in the specified directory and
@@ -382,25 +188,21 @@ def compile_folder(target_folder, vanilla_root=None, force=False):
     .include - delta injections spliced into a mirrored vanilla file; requires
                vanilla_root to locate the original .txt.
     """
-    errors = 0
-    # Defensive: strip stray surrounding quotes (illegal in paths anyway) so a
-    # quoted vanilla root passed programmatically or via a shell quirk still works.
+    target_folder = clean_path_arg(target_folder)
     if vanilla_root:
-        vanilla_root = vanilla_root.strip().strip('"')
+        vanilla_root = clean_path_arg(vanilla_root)
     grammar_path = os.path.join(HERE, "modules", "grammar.lark")
     if not os.path.exists(grammar_path):
         print(f"Error: Grammar file '{grammar_path}' not found!")
         return False
-    # Initialize Lark
     print(f"Loading grammar from {grammar_path}...")
     parser = Lark.open(grammar_path, start='start', parser='lalr', postlex=HslIndenter())
     transformer = HslTransformer()
 
-    loaded = _load_macro_libraries(target_folder, parser)
+    loaded = load_macro_libraries(target_folder, parser)
     if loaded is None:
         return False
-    global_macros, macros_mtime = loaded
-    transformer.macros = global_macros
+    transformer.macros, macros_mtime = loaded
 
     if not os.path.exists(target_folder):
         print(f"Error: The specified directory '{target_folder}' does not exist!")
@@ -409,108 +211,45 @@ def compile_folder(target_folder, vanilla_root=None, force=False):
     print(f"Scanning directory '{target_folder}' and all subdirectories...")
     print("-" * 50)
 
-    compiled_count = 0
-    skipped_count = 0
+    counts = {'built': 0, 'skipped': 0, 'error': 0}
 
     # Per-run memo for compiled .include payloads (safe: macros are fixed now).
     fragment_cache = {}
 
-    # Use os.walk to recursively traverse all subdirectories
-    # root - current directory, dirs - list of subdirectories, files - files within it
-    for root, dirs, files in os.walk(target_folder):
-        # Nested git checkouts (e.g. a core/ submodule) build in their own repo;
-        # their sources must not compile into this mod's .txt outputs.
-        dirs[:] = [d for d in dirs
-                   if not _is_nested_checkout(os.path.join(root, d), target_folder)]
-        hsl_files = [f for f in files if f.endswith('.hsl')]
-        include_files = [f for f in files if f.endswith('.include')]
-
-        # Skip only directories that have neither kind of source file.
-        if not hsl_files and not include_files:
-            continue
-
-        # ---- Standalone .hsl -> sibling .txt --------------------------------
-        for filename in hsl_files:
-            hsl_path = os.path.join(root, filename)
-            status = _compile_hsl_file(hsl_path, root, target_folder,
-                                       parser, transformer, macros_mtime, force)
-            if status == 'built':
-                compiled_count += 1
-            elif status == 'skipped':
-                skipped_count += 1
-            else:  # 'error'
-                errors += 1
-
-        # ---- Delta .include -> spliced .txt ---------------------------------
-        for filename in include_files:
-            include_path = os.path.join(root, filename)
-            relative_path = os.path.relpath(include_path, target_folder)
-
-            if vanilla_root is None:
-                print(f"Including: {relative_path}...")
-                print("  No vanilla root provided (pass it as the 2nd argument). Skipped.")
-                continue
-
-            # A changed .hml only forces an include rebuild when the .include
-            # payload calls a macro. out_path mirrors process_include_file.
-            inc_out = os.path.splitext(include_path)[0] + ".txt"
-            inc_floor = _macro_floor(include_path, inc_out, macros_mtime)
-
-            try:
-                status = process_include_file(include_path, target_folder, vanilla_root,
-                                              parser, transformer,
-                                              macros_mtime=inc_floor, force=force,
-                                              fragment_cache=fragment_cache)
-            except (KeyError, ValueError) as e:
-                # Address resolution / structural errors: report and keep going.
-                print(f"Including: {relative_path}...")
-                print(f"  {filename}: {e}")
-                errors += 1
-                continue
-            except Exception as e:
-                print(f"Including: {relative_path}...")
-                print(f"  Error in include {filename}: {e}")
-                errors += 1
-                continue
-
-            if status == 'built':
-                print(f"Including: {relative_path}...")
-                compiled_count += 1
-            elif status == 'skipped':
-                skipped_count += 1
-            elif status == 'missing':
-                # already reported its own line inside process_include_file
-                errors += 1
+    # Within a folder all .hsl files build before the .include files. Keep
+    # that order: the transformer numbers generated names (break flags, rand
+    # temps) across the whole run, so the order shows in the output.
+    for root, _dirs, files in walk_sources(target_folder):
+        for filename in files:
+            if filename.endswith('.hsl'):
+                status = _compile_hsl_file(os.path.join(root, filename), root,
+                                           target_folder, parser, transformer,
+                                           macros_mtime, force)
+                if status in counts:
+                    counts[status] += 1
+        for filename in files:
+            if filename.endswith('.include'):
+                status = _compile_include_file(os.path.join(root, filename),
+                                               target_folder, vanilla_root,
+                                               parser, transformer, macros_mtime,
+                                               force, fragment_cache)
+                if status in counts:
+                    counts[status] += 1
 
     print("-" * 50)
     removed_count = prune_orphan_txt(target_folder)
-    summary = f"Recursive compilation completed! Total files processed: {compiled_count}"
-    if skipped_count:
-        summary += f", up to date (skipped): {skipped_count}"
+    summary = f"Recursive compilation completed! Total files processed: {counts['built']}"
+    if counts['skipped']:
+        summary += f", up to date (skipped): {counts['skipped']}"
     if removed_count:
         summary += f", orphans removed: {removed_count}"
-    if errors:
-        summary += f", ERRORS: {errors}"
+    if counts['error']:
+        summary += f", ERRORS: {counts['error']}"
     print(summary)
-    return errors == 0
+    return counts['error'] == 0
+
 
 if __name__ == "__main__":
-    # Usage: python compiler.py [target_dir] [vanilla_root] [--force]
-    # --force (or -f) rebuilds everything, ignoring the incremental mtime check.
-    force = False
-    positional = []
-    for arg in sys.argv[1:]:
-        if arg in ('-f', '--force'):
-            force = True
-        else:
-            # Strip stray quotes: on Windows a trailing '\\' before the closing
-            # quote (e.g. "C:\\...\\Hearts of Iron IV\\") escapes the quote, leaving
-            # a literal '"' embedded in the argument. Quotes are illegal in paths
-            # anyway, so stripping them from the ends is always safe.
-            positional.append(arg.strip().strip('"'))
-
-    target_dir = positional[0] if positional else "."
-    vanilla_root = positional[1] if len(positional) > 1 else None
-
-    ok = compile_folder(target_dir, vanilla_root, force=force)
+    args = build_arg_parser("Compile HSL sources into HoI4 script.").parse_args()
+    ok = compile_folder(args.target_dir, args.vanilla_root, force=args.force)
     sys.exit(0 if ok else 1)

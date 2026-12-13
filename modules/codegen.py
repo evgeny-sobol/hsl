@@ -1,9 +1,12 @@
 """HSL code generation: AST -> Hearts of Iron IV (Clausewitz) script text.
 
 Pure rendering layer, the counterpart to the transformer (which does text->AST).
-Depends only on `re`; imported by the compiler orchestrator.
+The node shapes are documented in modules/ast_nodes.py.
 """
 import re
+
+from modules.ast_nodes import block_items, block_scope, is_node
+from modules.preprocess import EMPTY_LINE_MARKER
 
 
 def resolve_scopes(text, scope_stack):
@@ -39,13 +42,11 @@ def generate_hoi4_code(ast, indent_level=0, scope_stack=None):
     if scope_stack is None:
         scope_stack = []
 
-    strings = []
     spacing = "\t" * indent_level
 
     if isinstance(ast, list):
-        for item in ast:
-            strings.append(generate_hoi4_code(item, indent_level, scope_stack))
-        return "".join(strings)
+        return "".join(generate_hoi4_code(item, indent_level, scope_stack)
+                       for item in ast)
 
     if isinstance(ast, tuple):
         node_type = ast[0]
@@ -58,7 +59,7 @@ def generate_hoi4_code(ast, indent_level=0, scope_stack=None):
 
         if node_type == "COMMENT":
             comment_text = ast[1]
-            if comment_text == "#___EMPTY_LINE___":
+            if comment_text == EMPTY_LINE_MARKER:
                 return "\n"
             return f"{spacing}{comment_text}\n"
 
@@ -79,8 +80,8 @@ def generate_hoi4_code(ast, indent_level=0, scope_stack=None):
         if node_type == "RAW_ASSIGN":
             # Verbatim trigger line `left op right`, no sugar (e.g. date < 1939.1.1).
             _, left, op, right = ast
-            left  = resolve_scopes(left, scope_stack) if isinstance(left, str) else left
-            right = resolve_scopes(right, scope_stack) if isinstance(right, str) else right
+            left = resolve_scopes(left, scope_stack)
+            right = resolve_scopes(right, scope_stack)
             return f"{spacing}{left} {op} {right}\n"
 
         if node_type == "ASSIGN":
@@ -88,17 +89,16 @@ def generate_hoi4_code(ast, indent_level=0, scope_stack=None):
 
             left = resolve_scopes(left, scope_stack)
 
-            if isinstance(right, tuple) and right[0] == "BLOCK":
-                block_items = right[1]
-                scope_var = right[2] if len(right) > 2 else None
+            if is_node(right, "BLOCK"):
+                items = block_items(right)
+                scope_var = block_scope(right)
 
                 if scope_var:
                     scope_stack.append(scope_var)
 
-                if len(block_items) == 1 and isinstance(block_items[0], tuple) and block_items[0][0] == "ASSIGN":
-                    inner_left  = block_items[0][1]
-                    inner_op    = block_items[0][2]
-                    inner_right = block_items[0][3]
+                # A block with one plain `key op value` line renders on one line.
+                if len(items) == 1 and is_node(items[0], "ASSIGN"):
+                    _, inner_left, inner_op, inner_right = items[0]
 
                     if not isinstance(inner_right, (tuple, list)):
                         inner_left = resolve_scopes(inner_left, scope_stack)
@@ -110,17 +110,16 @@ def generate_hoi4_code(ast, indent_level=0, scope_stack=None):
 
                         return f"{spacing}{left} {op} {{ {inner_left} {inner_op} {inner_right} }}\n"
 
-                block_content = generate_hoi4_code(block_items, indent_level + 1, scope_stack)
+                block_content = generate_hoi4_code(items, indent_level + 1, scope_stack)
 
                 if scope_var:
                     scope_stack.pop()
 
                 return f"{spacing}{left} {op} {{\n{block_content}{spacing}}}\n"
 
-            else:
-                if isinstance(right, str) and not right.startswith('"'):
-                    right = resolve_scopes(right, scope_stack)
-                return f"{spacing}{left} {op} {right}\n"
+            if isinstance(right, str) and not right.startswith('"'):
+                right = resolve_scopes(right, scope_stack)
+            return f"{spacing}{left} {op} {right}\n"
 
     if isinstance(ast, (str, int, float)):
         return f"{spacing}{ast}\n"

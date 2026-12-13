@@ -244,6 +244,9 @@ macro clear_state_flag(_flag_):
 # -----------------------------------------------------------------------------
 # Variables (Clausewitz form with optional tooltip; HSL assignment is preferred)
 # -----------------------------------------------------------------------------
+# Each macro wraps the engine effect of the same name, which targets a
+# persistent variable: a macro argument carries no lifetime marker. For a
+# temp variable use HSL assignment, or $clamp_temp_variable(x, lo, hi).
 macro set_variable(_var_, _value_, _tooltip_=null):
   set_variable:
     var(_var_)
@@ -282,6 +285,11 @@ macro modulo_variable(_var_, _value_, _tooltip_=null):
       tooltip(_tooltip_)
 macro clamp_variable(_var_, _min_, _max_):
   clamp_variable:
+    var(_var_)
+    min(_min_)
+    max(_max_)
+macro clamp_temp_variable(_var_, _min_, _max_):
+  clamp_temp_variable:
     var(_var_)
     min(_min_)
     max(_max_)
