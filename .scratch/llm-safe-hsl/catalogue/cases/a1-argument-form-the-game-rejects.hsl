@@ -1,0 +1,6 @@
+# has_opinion takes a tag or a scope as target, not a temp name; one such line
+# makes the game drop the whole file.
+my_effect():
+  partner = THIS
+  if $has_opinion(partner, 50):
+    log("never loads")

@@ -1,0 +1,4 @@
+# The game knows clr_country_flag and has_government.
+my_effect():
+  if has_goverment(fascism):
+    clear_country_flag(some_flag)

@@ -1,0 +1,5 @@
+# The decision exists in Rt56 only. In vanilla the id is unknown.
+my_effect():
+  add_days_mission_timeout:
+    mission(AFG_march_on_tehran)
+    days(30)

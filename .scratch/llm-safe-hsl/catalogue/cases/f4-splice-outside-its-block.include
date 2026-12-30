@@ -1,0 +1,5 @@
+# The + line belongs inside the focus, two columns to the right.
+focus_tree:
+  focus[id = AAA_first]:
+  +completion_reward:
+    log("outside of the focus")

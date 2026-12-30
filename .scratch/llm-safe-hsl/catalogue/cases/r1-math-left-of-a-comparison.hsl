@@ -1,0 +1,3 @@
+my_effect():
+  if now - stamp >= 6:
+    log("x")

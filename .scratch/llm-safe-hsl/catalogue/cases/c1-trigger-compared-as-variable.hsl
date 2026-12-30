@@ -1,0 +1,3 @@
+# has_stability is a trigger, not a variable. Right form today: a raw line.
+my_trigger():
+  has_stability < 0.25

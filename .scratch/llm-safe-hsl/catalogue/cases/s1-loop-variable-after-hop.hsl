@@ -1,0 +1,7 @@
+# Meant: is g at war with x? Compiled: is g at war with g?
+my_effect():
+  for x in every_country():
+    for g, _ in &guaranteed[]:
+      var:g:
+        if not has_war_with(x):
+          log("charged")

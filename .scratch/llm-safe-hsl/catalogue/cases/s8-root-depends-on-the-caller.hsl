@@ -1,0 +1,8 @@
+# Meant: ROOT is the player. Called from on_startup ROOT is not a country.
+pool_add():
+  ROOT.&pool[].add(THIS)
+build_pools():
+  for c in every_country():
+    if not is_ai():
+      for other in every_other_country():
+        pool_add()

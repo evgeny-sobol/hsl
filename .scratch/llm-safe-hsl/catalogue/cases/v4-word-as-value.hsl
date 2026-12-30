@@ -1,0 +1,5 @@
+# A variable holds a number. Both words read as the same number.
+my_effect():
+  global.&variant = b
+  if global.variant == a:
+    log("runs for a and for b")

@@ -1,0 +1,9 @@
+# The called effect uses the loop variable of its caller.
+review():
+  for i in range(3):
+    cooldown_add()
+    &embargoes[i] = 0
+cooldown_add():
+  for i in range(3):
+    if &cooldown[i] == 0:
+      break

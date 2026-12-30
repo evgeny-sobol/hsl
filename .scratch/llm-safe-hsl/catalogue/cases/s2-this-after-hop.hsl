@@ -1,0 +1,5 @@
+# Meant: skip a partner that is at war with ROOT. THIS inside ROOT is ROOT.
+my_effect():
+  for partner in every_other_country():
+    if not ROOT->has_war_with(THIS):
+      log("charged")

@@ -1,0 +1,5 @@
+# The if above was deleted, the else stayed.
+my_effect():
+  gen_pin()
+  else:
+    log("dropped by the game")

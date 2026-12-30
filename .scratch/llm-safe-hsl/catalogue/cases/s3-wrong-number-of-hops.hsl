@@ -1,0 +1,6 @@
+# Meant: the rival owns a state that ROOT has a core on. Inside
+# any_owned_state PREV is the rival, so its own cores are counted.
+my_effect():
+  var:rival:
+    if any_owned_state->is_core_of(PREV):
+      log("always true")

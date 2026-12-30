@@ -1,0 +1,4 @@
+# threat exists only as global.threat. The bare name reads 0.
+my_factor:
+  bonus = 0.75 * threat
+  add(bonus)

@@ -1,0 +1,7 @@
+# limit and modifier hold triggers. add_stability is an effect.
+my_trigger():
+  has_war()
+  add_stability(0.1)
+my_effect():
+  if my_trigger():
+    log("x")

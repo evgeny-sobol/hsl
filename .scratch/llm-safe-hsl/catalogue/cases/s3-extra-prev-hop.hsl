@@ -1,0 +1,5 @@
+# Meant: the target remembers the aggressor. PREV goes back to the aggressor.
+my_effect():
+  var:global.targets[0]:
+    PREV:
+      &enemies[].add(PREV)

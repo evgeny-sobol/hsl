@@ -1,0 +1,5 @@
+# Written as a global, read as a variable of the country, which is always 0.
+my_effect():
+  global.&targets[].add(PREV)
+  if targets[0] != 0:
+    log("never runs")

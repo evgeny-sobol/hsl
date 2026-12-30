@@ -1,0 +1,3 @@
+# No scope change yet: the game takes PREV as the country itself.
+available:
+  $PREV->can_be_attacked()

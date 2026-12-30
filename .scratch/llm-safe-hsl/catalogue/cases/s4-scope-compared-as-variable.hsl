@@ -1,0 +1,5 @@
+# Meant: a country never scores itself. Right form: tag(FROM).
+my_scorer:
+  modifier:
+    if FROM == THIS:
+      factor(0)

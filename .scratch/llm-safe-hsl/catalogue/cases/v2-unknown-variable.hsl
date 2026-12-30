@@ -1,0 +1,5 @@
+# honr is never assigned.
+my_effect():
+  &honor = 5
+  if honr > 3:
+    log("never runs")

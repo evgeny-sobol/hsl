@@ -1,0 +1,7 @@
+# Two events with one id.
+country_event:
+  id("arc.7")
+  title("arc.7.t")
+country_event:
+  id("arc.7")
+  title("arc.7.b")

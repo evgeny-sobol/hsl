@@ -1,0 +1,982 @@
+Answers of run 2, Sonnet 5.6 at low effort, 2026-12-30. Not edited.
+
+##### 01-rival-review.1
+
+common/scripted_effects/rivals.hsl
+```python
+vars country:
+  rival: country
+  rivalry: number
+  rival_reviews: number
+
+review_rival():
+  if rival != 0:
+    var:rival as r:
+      for s in r.every_owned_state():
+        if s->is_core_of(self):
+          self.&rivalry += 2
+      if r->any_enemy_country->has_government(fascism):
+        self.&rivalry += 1
+      r.&rival_reviews += 1
+    $clamp_variable(&rivalry, 0, 100)
+```
+
+I couldn't build this. `rival_reviews` is only written here, and HSL rejects a variable that is never read, so the build may fail unless something else in the mod reads it. Where should it be read (for example a trigger, an event or a text)?
+
+##### 01-rival-review.2
+
+common/scripted_effects/rivals.hsl
+```python
+vars country:
+  rival: country
+  rivalry: number
+  rival_reviews: number
+
+review_rival():
+  if rival != 0:
+    var:rival as r:
+      for s in r.every_owned_state():
+        if s->is_core_of(self):
+          self.&rivalry += 2
+      if r->any_enemy_country->has_government(fascism):
+        self.&rivalry += 1
+      r.&rival_reviews += 1
+    $clamp_variable(&rivalry, 0, 100)
+```
+
+##### 01-rival-review.3
+
+`common/scripted_effects/rivals.hsl`
+```python
+vars country:
+  rival: country
+  rivalry: number
+  rival_reviews: number
+
+review_rival():
+  if rival != 0:
+    var:rival as r:
+      for s in r.every_owned_state():
+        if s->is_core_of(self):
+          self.&rivalry += 2
+      if r->any_enemy_country->has_government(fascism):
+        self.&rivalry += 1
+      r.&rival_reviews += 1
+      log("[r.GetTag] rival reviews: [?r.rival_reviews]")
+    $clamp_variable(&rivalry, 0, 100)
+```
+
+I added the `log` line so that `rival_reviews` is read somewhere, because HSL rejects a variable that is written and never read. If other code in your mod reads it, you can delete that line.
+
+##### 01-rival-review.4
+
+common/scripted_effects/rivals.hsl
+```python
+vars country:
+  rival: country
+  rivalry: number
+  rival_reviews: number
+
+review_rival():
+  if rival != 0:
+    var:rival as r:
+      for s in r.every_owned_state():
+        if s->is_core_of(self):
+          self.&rivalry += 2
+      if r->any_enemy_country->has_government(fascism):
+        self.&rivalry += 1
+      r.&rival_reviews += 1
+    $clamp_variable(&rivalry, 0, 100)
+```
+
+##### 01-rival-review.5
+
+common/scripted_effects/rivals.hsl
+```python
+vars country:
+  rival: country
+  rivalry: number
+  rival_reviews: number
+
+review_rival():
+  if rival != 0:
+    var:rival as r:
+      for s in r.every_owned_state():
+        if s->is_core_of(self):
+          self.&rivalry += 2
+      if r->any_enemy_country->has_government(fascism):
+        self.&rivalry += 1
+      r.&rival_reviews += 1
+    $clamp_variable(&rivalry, 0, 100)
+```
+
+##### 02-viewer-trigger.1
+
+`common/scripted_triggers/targets.hsl`
+```python
+vars country:
+  rivals[]: country
+
+is_open_target(attacker = PREV):
+  self in attacker.rivals[]
+  not has_war_with(attacker)
+  not is_in_faction_with(attacker)
+  not is_subject_of(attacker)
+  any_owned_state as s:
+    s->is_core_of(attacker)
+```
+
+`common/decisions/claims.hsl`
+```python
+foreign_politics:
+  press_claims:
+    available:
+      any_other_country as c:
+        c->is_open_target(self)
+    complete_effect:
+      for c in every_other_country():
+        if c->is_open_target(self):
+          c->add_stability(-0.05)
+          self->add_political_power(10)
+```
+
+##### 02-viewer-trigger.2
+
+`common/scripted_triggers/targets.hsl`
+```python
+is_open_target(attacker = PREV):
+  self in attacker.rivals[]
+  not has_war_with(attacker)
+  not is_in_faction_with(attacker)
+  not is_subject_of(attacker)
+  any_owned_state as s:
+    is_core_of(attacker)
+```
+
+`common/decisions/claims.hsl`
+```python
+foreign_politics:
+  press_claims:
+    available:
+      any_other_country as c:
+        is_open_target(self)
+    complete_effect:
+      for c in every_other_country().which(is_open_target(self)):
+        c->add_stability(-0.05)
+        self->add_political_power(10)
+```
+
+##### 02-viewer-trigger.3
+
+`common/scripted_triggers/targets.hsl`
+```python
+is_open_target(attacker = PREV):
+  self in attacker.rivals[]
+  not has_war_with(attacker)
+  not is_in_faction_with(attacker)
+  not is_subject_of(attacker)
+  any_owned_state:
+    is_core_of(attacker)
+```
+
+`common/decisions/claims.hsl`
+```python
+foreign_politics:
+  press_claims:
+    available:
+      any_other_country:
+        is_open_target(self)
+    complete_effect:
+      for c in every_other_country():
+        if c->is_open_target(self):
+          c->add_stability(-0.05)
+          self->add_political_power(10)
+```
+
+##### 02-viewer-trigger.4
+
+`common/scripted_triggers/targets.hsl`
+```python
+vars country:
+  rivals[]: country
+
+is_open_target(attacker = PREV):
+  self in attacker.rivals[]
+  not has_war_with(attacker)
+  not is_in_faction_with(attacker)
+  not is_subject_of(attacker)
+  any_owned_state as s:
+    s->is_core_of(attacker)
+```
+
+`common/decisions/claims.hsl`
+```python
+foreign_politics:
+  press_claims:
+    available:
+      any_other_country as c:
+        c->is_open_target(self)
+    complete_effect:
+      for c in every_other_country():
+        if c->is_open_target(self):
+          c->add_stability(-0.05)
+          self->add_political_power(10)
+```
+
+##### 02-viewer-trigger.5
+
+`common/scripted_triggers/targets.hsl`
+```python
+is_open_target(attacker = PREV):
+  self in attacker.rivals[]
+  not has_war_with(attacker)
+  not is_in_faction_with(attacker)
+  not is_subject_of(attacker)
+  any_owned_state as s:
+    is_core_of(attacker)
+```
+
+`common/decisions/claims.hsl`
+```python
+foreign_politics:
+  press_claims:
+    available:
+      any_other_country as c:
+        c->is_open_target(self)
+    complete_effect:
+      for c in every_other_country():
+        if c->is_open_target(self):
+          c->add_stability(-0.05)
+          self->add_political_power(10)
+```
+
+##### 06-war-sides.1
+
+`common/scripted_effects/sides_a.hsl`
+```python
+vars global:
+  civil_war_sides: number
+
+vars chain:
+  new_sides[]: country
+
+recount_civil_wars():
+  global.&civil_war_sides = 0
+  for c in every_country():
+    if c->has_civil_war():
+      global.&civil_war_sides += 1
+    elif c in new_sides[]:
+      global.&civil_war_sides += 1
+      c->log_new_side()
+  log("Countries in civil wars: [?global.civil_war_sides]")
+```
+
+`common/scripted_effects/sides_b.hsl`
+```python
+log_new_side():
+  count = new_sides[].size()
+  log("[self.GetTag] is a new side in a civil war, new sides: [?count]")
+  set_country_flag(fresh_side)
+```
+
+`common/on_actions/sides.hsl`
+```python
+on_actions:
+  on_civil_war_start:
+    effect:
+      new_sides[].clear()
+      new_sides[].add(ROOT)
+      new_sides[].add(FROM)
+      recount_civil_wars()
+  on_monthly:
+    effect:
+      new_sides[].clear()
+      recount_civil_wars()
+```
+
+##### 06-war-sides.2
+
+`common/scripted_effects/sides_a.hsl`
+```python
+vars global:
+  civil_war_sides: number
+
+vars chain:
+  new_sides[]: country
+
+recount_civil_wars():
+  global.&civil_war_sides = 0
+  for c in every_country():
+    if c->has_civil_war() or c in new_sides[]:
+      global.&civil_war_sides += 1
+      if not c->has_civil_war():
+        c->log_new_side()
+```
+
+`common/scripted_effects/sides_b.hsl`
+```python
+log_new_side():
+  count = new_sides[].size()
+  log("#sides new side [self.GetTag], new sides: [?count]")
+  set_country_flag(fresh_side)
+```
+
+`common/on_actions/sides.hsl`
+```python
+on_actions:
+  on_civil_war_start:
+    effect:
+      new_sides[].add(ROOT)
+      new_sides[].add(FROM)
+      recount_civil_wars()
+      log("#sides countries in civil wars: [?global.civil_war_sides]")
+  on_monthly:
+    effect:
+      recount_civil_wars()
+```
+
+##### 06-war-sides.3
+
+`common/scripted_effects/sides_a.hsl`
+```python
+vars global:
+  civil_war_sides: number
+
+# The two countries of a civil war that has just started, empty otherwise.
+# Every effect of the chain can read it, at any depth.
+vars chain:
+  new_sides[]: country
+
+recount_civil_wars():
+  global.&civil_war_sides = 0
+  for c in every_country():
+    if c->has_civil_war():
+      global.&civil_war_sides += 1
+    elif c in new_sides[]:
+      global.&civil_war_sides += 1
+      c->log_new_side()
+  log("Countries in a civil war: [?global.civil_war_sides]")
+```
+
+`common/scripted_effects/sides_b.hsl`
+```python
+log_new_side():
+  count = new_sides[].size()
+  log("[self.GetTag] is a new side in a civil war, new sides: [?count]")
+  set_country_flag(fresh_side)
+```
+
+`common/on_actions/sides.hsl`
+```python
+on_actions:
+  on_civil_war_start:
+    effect:
+      new_sides[].clear()
+      new_sides[].add(ROOT)
+      new_sides[].add(FROM)
+      recount_civil_wars()
+
+  on_monthly:
+    effect:
+      new_sides[].clear()
+      recount_civil_wars()
+```
+
+##### 06-war-sides.4
+
+`common/scripted_effects/sides_a.hsl`
+```python
+vars global:
+  civil_war_sides: number
+
+vars chain:
+  new_sides[]: country
+
+recount_civil_wars():
+  sides = 0
+  for c in every_country():
+    if c->has_civil_war():
+      sides += 1
+    elif c in new_sides[]:
+      sides += 1
+      c->log_new_side()
+  global.&civil_war_sides = sides
+  log("#sides countries in a civil war: [?global.civil_war_sides]")
+```
+
+`common/scripted_effects/sides_b.hsl`
+```python
+log_new_side():
+  new_count = new_sides[].size()
+  log("#sides [self.GetTag] is a new side of a civil war, new sides: [?new_count]")
+  set_country_flag(fresh_side)
+```
+
+`common/on_actions/sides.hsl`
+```python
+on_actions:
+  on_civil_war_start:
+    effect:
+      new_sides[].add(ROOT)
+      new_sides[].add(FROM)
+      recount_civil_wars()
+
+  on_monthly:                          # runs for every country, the flag lets only the first one count
+    effect:
+      if not has_global_flag(civil_war_sides_counted):
+        set_global_flag:
+          flag(civil_war_sides_counted)
+          days(20)
+          value(1)
+        recount_civil_wars()
+```
+
+##### 06-war-sides.5
+
+`common/scripted_effects/sides_a.hsl`
+```python
+vars chain:
+  new_sides[]: country
+
+vars global:
+  civil_war_sides: number
+
+recount_civil_wars():
+  global.&civil_war_sides = 0
+  for c in every_country():
+    if has_civil_war():
+      global.&civil_war_sides += 1
+    elif c in new_sides[]:
+      global.&civil_war_sides += 1
+      c->log_new_side()
+  log("#sides countries in civil wars: [?global.civil_war_sides]")
+```
+
+`common/scripted_effects/sides_b.hsl`
+```python
+log_new_side():
+  count = new_sides[].size()
+  log("#sides [self.GetTag] is a new side of a civil war, new sides: [?count]")
+  set_country_flag(fresh_side)
+```
+
+`common/on_actions/sides.hsl`
+```python
+on_actions:
+  on_civil_war_start:
+    effect:
+      new_sides[].clear()
+      new_sides[].add(ROOT)
+      new_sides[].add(FROM)
+      recount_civil_wars()
+  on_monthly:
+    effect:
+      new_sides[].clear()
+      recount_civil_wars()
+```
+
+##### 10-monthly-drift.1
+
+common/scripted_effects/honor.hsl
+```python
+vars country:
+  honor: number
+  honor_home: number
+
+init_honor():
+  &honor_home = randi(-30, 30)
+  &honor = honor_home
+
+drift_honor():
+  gap = honor_home - honor
+  step = gap / 10
+  if gap > 0:
+    if step < 1:
+      step = 1
+    if step > gap:
+      step = gap
+  elif gap < 0:
+    if step > -1:
+      step = -1
+    if step < gap:
+      step = gap
+  else:
+    step = 0
+  &honor += step
+  $clamp_variable(&honor, -100, 100)
+
+update_pariah():
+  if honor < -50:
+    if not has_idea(pariah):
+      add_ideas(pariah)
+  elif has_idea(pariah):
+    remove_ideas(pariah)
+```
+
+common/on_actions/honor.hsl
+```python
+on_actions:
+  on_startup:
+    effect:
+      for c in every_country():
+        c->init_honor()
+  on_monthly:
+    effect:
+      drift_honor()
+      update_pariah()
+```
+
+common/ideas/honor.hsl
+```python
+ideas:
+  country:
+    pariah:
+      allowed:
+        always(no)
+      removal_cost(-1)
+```
+
+##### 10-monthly-drift.2
+
+common/scripted_effects/honor.hsl
+```python
+vars country:
+  honor: number
+  honor_home: number
+
+draw_honor_home():
+  &honor_home = randi(-30, 30)
+  &honor = honor_home
+
+drift_honor():
+  gap = honor_home - honor
+  step = gap / 10
+  if gap > 0:
+    if step < 1:
+      step = 1
+    if step > gap:
+      step = gap
+  elif gap < 0:
+    if step > -1:
+      step = -1
+    if step < gap:
+      step = gap
+  &honor += step
+  $clamp_variable(&honor, -100, 100)
+
+update_pariah():
+  if honor < -50:
+    if not has_idea(pariah):
+      add_ideas(pariah)
+  elif has_idea(pariah):
+    remove_ideas(pariah)
+```
+
+common/on_actions/honor.hsl
+```python
+on_actions:
+  on_startup:
+    effect:
+      for c in every_possible_country():
+        c->draw_honor_home()
+  on_monthly:
+    effect:
+      drift_honor()
+      update_pariah()
+```
+
+common/ideas/honor.hsl
+```python
+ideas:
+  country:
+    pariah:
+      modifier:
+        stability_factor(-0.05)
+```
+
+##### 10-monthly-drift.3
+
+`common/scripted_effects/honor.hsl`
+```python
+vars country:
+  honor: number
+  honor_home: number
+
+init_honor():
+  for c in every_country():
+    c.&honor_home = randi(-30, 30)
+    c.&honor = c.honor_home
+
+monthly_honor():
+  drift_honor()
+  update_pariah()
+
+drift_honor():
+  $clamp_variable(&honor, -100, 100)
+  $clamp_variable(&honor_home, -100, 100)
+  distance = honor_home - honor
+  step = distance / 10
+  if distance > 0:
+    if step < 1:
+      step = 1
+    if step > distance:
+      step = distance
+  elif distance < 0:
+    if step > -1:
+      step = -1
+    if step < distance:
+      step = distance
+  &honor += step
+
+update_pariah():
+  if honor < -50:
+    if not has_idea(pariah):
+      add_ideas(pariah)
+  elif has_idea(pariah):
+    remove_ideas(pariah)
+```
+
+`common/on_actions/honor.hsl`
+```python
+on_actions:
+  on_startup:
+    effect:
+      init_honor()
+  on_monthly:
+    effect:
+      monthly_honor()
+```
+
+`common/ideas/honor.hsl`
+```python
+ideas:
+  country:
+    pariah:
+      allowed_civil_war:
+        always()
+```
+
+The `pariah` idea has no modifiers, because you didn't specify any effects for it. If your mod already defines `pariah`, leave out `common/ideas/honor.hsl`.
+
+##### 10-monthly-drift.4
+
+common/scripted_effects/honor.hsl
+```python
+vars country:
+  honor: number
+  honor_home: number
+
+init_honor():
+  for c in every_possible_country():
+    c.&honor_home = randi(-30, 30)
+    c.&honor = c.honor_home
+
+drift_honor():
+  gap = honor_home - honor
+  move = gap / 10
+  if gap > 0:
+    if move < 1:
+      move = 1
+    if move > gap:
+      move = gap
+  elif gap < 0:
+    if move > -1:
+      move = -1
+    if move < gap:
+      move = gap
+  &honor += move
+  $clamp_variable(&honor, -100, 100)
+
+update_pariah():
+  if honor < -50:
+    if not has_idea(pariah):
+      add_ideas(pariah)
+  elif has_idea(pariah):
+    remove_ideas(pariah)
+```
+
+common/on_actions/honor.hsl
+```python
+on_actions:
+  on_startup:
+    effect:
+      init_honor()
+  on_monthly:
+    effect:
+      drift_honor()
+      update_pariah()
+```
+
+common/ideas/honor.hsl
+```python
+ideas:
+  country:
+    pariah:
+      allowed_civil_war:
+        always()
+```
+
+##### 10-monthly-drift.5
+
+common/scripted_effects/honor_effects.hsl
+```python
+vars country:
+  honor: number
+  honor_home: number
+
+init_honor():
+  for c in every_country():
+    c.&honor_home = randi(-30, 30)
+    c.&honor = c.honor_home
+
+drift_honor():
+  gap = honor_home - honor
+  step = gap / 10
+  if gap > 0:
+    if step < 1:
+      step = 1
+    if step > gap:
+      step = gap
+  elif gap < 0:
+    if step > -1:
+      step = -1
+    if step < gap:
+      step = gap
+  &honor += step
+  $clamp_variable(&honor, -100, 100)
+
+update_pariah():
+  if honor < -50:
+    if not has_idea(pariah):
+      add_ideas(pariah)
+  elif has_idea(pariah):
+    remove_ideas(pariah)
+```
+
+common/on_actions/honor_on_actions.hsl
+```python
+on_actions:
+  on_startup:
+    effect:
+      init_honor()
+  on_monthly:
+    effect:
+      drift_honor()
+      update_pariah()
+```
+
+common/ideas/honor_ideas.hsl
+```python
+ideas:
+  country:
+    pariah:
+      allowed_civil_war:
+        always()
+```
+
+##### 12-pick-story.1
+
+`common/scripted_effects/stories.hsl`
+```python
+pick_story():
+  fitting[].clear()
+  if country_exists(GER):
+    fitting[].add(1)
+  if country_exists(ITA) and ITA->num_of_factories > 10:
+    fitting[].add(2)
+  if not JAP->has_war_with(CHI):
+    fitting[].add(3)
+  if has_dlc("Waking the Tiger"):
+    fitting[].add(4)
+
+  count = fitting[].size()
+  global.&story = 0
+  if count > 0:
+    last = count - 1
+    i = randi(0, last)
+    global.&story = fitting[i]
+
+  global.&story_strength = count / 4
+  if global.story == 1:
+    global.&story_strength += 0.1
+
+  random_owned_state as s:
+    limit:
+      OR:
+        is_in_state_category(metropolis)
+        is_in_state_category(megalopolis)
+    s->add_building_construction:
+      type(arms_factory)
+      level(1)
+      instant_build()
+
+  clear_slots:
+    slots[political_advisor]
+```
+
+##### 12-pick-story.2
+
+common/scripted_effects/stories.hsl
+```python
+pick_story():
+  fits[].clear()
+  if country_exists(GER):
+    fits[].add(1)
+  if country_exists(ITA) and ITA->num_of_factories > 10:
+    fits[].add(2)
+  if not JAP->has_war_with(CHI):
+    fits[].add(3)
+  if has_dlc("Waking the Tiger"):
+    fits[].add(4)
+
+  count = fits[].size()
+  global.&story = 0
+  if count > 0:
+    last = count - 1
+    i = randi(0, last)
+    global.&story = fits[i]
+
+  global.&story_strength = count / 4
+  if global.story == 1:
+    global.&story_strength += 0.1
+
+  random_owned_state:
+    limit:
+      OR:
+        is_in_state_category(metropolis)
+        is_in_state_category(megalopolis)
+    add_building_construction:
+      type(arms_factory)
+      level(1)
+      instant_build()
+
+  clear_slots:
+    slots[political_advisor]
+```
+
+##### 12-pick-story.3
+
+`common/scripted_effects/stories.hsl`
+```python
+pick_story():
+  fitting[].clear()
+  if country_exists(GER):
+    fitting[].add(1)
+  if country_exists(ITA) and ITA->num_of_factories > 10:
+    fitting[].add(2)
+  if not JAP->has_war_with(CHI):
+    fitting[].add(3)
+  if has_dlc("Waking the Tiger"):
+    fitting[].add(4)
+
+  count = fitting[].size()
+  picked = 0
+  if count > 0:
+    last = count - 1
+    i = randi(0, last)
+    picked = fitting[i]
+  global.&story = picked
+
+  global.&story_strength = count / 4
+  if picked == 1:
+    global.&story_strength += 0.1
+
+  random_owned_state as s:
+    limit:
+      OR:
+        is_in_state_category(metropolis)
+        is_in_state_category(megalopolis)
+    s->add_building_construction:
+      type(arms_factory)
+      level(1)
+      instant_build()
+
+  clear_slots:
+    slots[political_advisor]
+```
+
+##### 12-pick-story.4
+
+common/scripted_effects/stories.hsl
+```python
+pick_story():
+  fitting[].clear()
+  if country_exists(GER):
+    fitting[].add(1)
+  if country_exists(ITA) and ITA->num_of_factories > 10:
+    fitting[].add(2)
+  if not JAP->has_war_with(CHI):
+    fitting[].add(3)
+  if has_dlc("Waking the Tiger"):
+    fitting[].add(4)
+
+  count = fitting[].size()
+  picked = 0
+  if count > 0:
+    last = count - 1
+    i = randi(0, last)
+    picked = fitting[i]
+  global.&story = picked
+
+  strength = count / 4
+  if picked == 1:
+    strength += 0.1
+  global.&story_strength = strength
+
+  random_owned_state as s:
+    limit:
+      OR:
+        is_in_state_category(metropolis)
+        is_in_state_category(megalopolis)
+    s->add_building_construction:
+      type(arms_factory)
+      level(1)
+      instant_build()
+
+  clear_slots:
+    slots[political_advisor]
+```
+
+##### 12-pick-story.5
+
+common/scripted_effects/stories.hsl
+```python
+vars global:
+  story: number
+  story_strength: number
+
+pick_story():
+  if country_exists(GER):
+    fitting[].add(1)
+  if country_exists(ITA) and ITA->num_of_factories > 10:
+    fitting[].add(2)
+  if not JAP->has_war_with(CHI):
+    fitting[].add(3)
+  if has_dlc("Waking the Tiger"):
+    fitting[].add(4)
+
+  count = fitting[].size()
+  global.&story = 0
+  if count > 0:
+    last = count - 1
+    i = randi(0, last)
+    global.&story = fitting[i]
+
+  strength = count / 4
+  if global.story == 1:
+    strength += 0.1
+  global.&story_strength = strength
+
+  random_owned_state:
+    limit:
+      OR:
+        is_in_state_category(metropolis)
+        is_in_state_category(megalopolis)
+    add_building_construction:
+      type(arms_factory)
+      level(1)
+      instant_build()
+
+  clear_slots:
+    slots[political_advisor]
+```

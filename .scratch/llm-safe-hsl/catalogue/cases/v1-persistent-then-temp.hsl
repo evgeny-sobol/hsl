@@ -1,0 +1,6 @@
+# Two different variables with one name: the array of the country stays empty.
+my_effect():
+  for other in every_other_country():
+    guaranteed[].add(other)
+  for g, _ in &guaranteed[]:
+    log("never runs")

@@ -1,0 +1,2 @@
+my_effect(_slot_):
+  log("x")
